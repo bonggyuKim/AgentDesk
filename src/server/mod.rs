@@ -40,7 +40,7 @@ pub async fn run(config: Config, db: Db, engine: PolicyEngine) -> Result<()> {
 
     let app = Router::new()
         .route("/ws", get(ws::ws_handler).with_state(broadcast_tx.clone()))
-        .nest("/api", routes::api_router(db.clone(), engine.clone()))
+        .nest("/api", routes::api_router(db.clone(), engine.clone(), broadcast_tx.clone()))
         .fallback_service(ServeDir::new(&dashboard_dir));
 
     let addr = format!("{}:{}", config.server.host, config.server.port);

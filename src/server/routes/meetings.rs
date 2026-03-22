@@ -19,6 +19,7 @@ pub struct IssueRepoBody {
 pub struct StartMeetingBody {
     pub agenda: Option<String>,
     pub channel_id: Option<String>,
+    pub channel_name: Option<String>,
     pub primary_provider: Option<String>,
 }
 
@@ -37,7 +38,7 @@ pub async fn list_meetings(State(state): State<AppState>) -> (StatusCode, Json<s
     };
 
     let mut stmt = match conn.prepare(
-        "SELECT id, channel_id, title, status, effective_rounds, started_at, completed_at, summary
+        "SELECT id, channel_id, title, status, effective_rounds, started_at, completed_at, summary, channel_name
          FROM meetings
          ORDER BY started_at DESC",
     ) {
@@ -91,7 +92,7 @@ pub async fn get_meeting(
     };
 
     match conn.query_row(
-        "SELECT id, channel_id, title, status, effective_rounds, started_at, completed_at, summary
+        "SELECT id, channel_id, title, status, effective_rounds, started_at, completed_at, summary, channel_name
          FROM meetings WHERE id = ?1",
         [&id],
         |row| meeting_row_to_json(row),
@@ -198,7 +199,7 @@ pub async fn update_issue_repo(
 
     // Read back meeting
     match conn.query_row(
-        "SELECT id, channel_id, title, status, effective_rounds, started_at, completed_at, summary
+        "SELECT id, channel_id, title, status, effective_rounds, started_at, completed_at, summary, channel_name
          FROM meetings WHERE id = ?1",
         [&id],
         |row| meeting_row_to_json(row),
@@ -452,7 +453,7 @@ pub async fn discard_issue(
     // Return meeting + summary for UI refresh
     let meeting = conn
         .query_row(
-            "SELECT id, channel_id, title, status, effective_rounds, started_at, completed_at, summary FROM meetings WHERE id = ?1",
+            "SELECT id, channel_id, title, status, effective_rounds, started_at, completed_at, summary, channel_name FROM meetings WHERE id = ?1",
             [&id],
             |row| meeting_row_to_json(row),
         )
@@ -500,7 +501,7 @@ pub async fn discard_all_issues(
 
     let meeting = conn
         .query_row(
-            "SELECT id, channel_id, title, status, effective_rounds, started_at, completed_at, summary FROM meetings WHERE id = ?1",
+            "SELECT id, channel_id, title, status, effective_rounds, started_at, completed_at, summary, channel_name FROM meetings WHERE id = ?1",
             [&id],
             |row| meeting_row_to_json(row),
         )
@@ -532,6 +533,20 @@ pub async fn start_meeting(
             );
         }
     };
+
+    // Store channel_name in kv_meta so the meeting record (created by the bot)
+    // can be enriched with it when it appears.
+    if let Some(ref cname) = body.channel_name {
+        if !cname.is_empty() {
+            if let Ok(conn) = state.db.lock() {
+                conn.execute(
+                    "INSERT OR REPLACE INTO kv_meta (key, value) VALUES (?1, ?2)",
+                    rusqlite::params![format!("meeting_channel_name:{channel_id}"), cname],
+                )
+                .ok();
+            }
+        }
+    }
 
     let agenda = body.agenda.as_deref().unwrap_or("General discussion");
 
@@ -585,6 +600,7 @@ fn meeting_row_to_json(row: &rusqlite::Row) -> rusqlite::Result<serde_json::Valu
         "started_at": row.get::<_, Option<String>>(5)?,
         "completed_at": row.get::<_, Option<String>>(6)?,
         "summary": row.get::<_, Option<String>>(7)?,
+        "channel_name": row.get::<_, Option<String>>(8)?,
         // alias fields for frontend compatibility
         "agenda": title,
         "total_rounds": effective_rounds.unwrap_or(0),

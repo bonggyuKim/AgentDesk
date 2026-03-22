@@ -53,11 +53,13 @@ pub(super) async fn handle_event(
             };
             let role_binding =
                 resolve_role_binding(effective_channel_id, effective_channel_name.as_deref());
-            if !channel_supports_provider(
+            let current_bot_key = discord_token_hash(&data.token);
+            if !channel_supports_provider_with_bot_key(
                 &data.provider,
                 effective_channel_name.as_deref(),
                 is_dm,
                 role_binding.as_ref(),
+                Some(&current_bot_key),
             ) {
                 return Ok(());
             }
@@ -319,6 +321,7 @@ pub(super) async fn handle_event(
                     text,
                     data.provider.clone(),
                     &data.shared,
+                    effective_channel_name.clone(),
                 )
                 .await?
                 {

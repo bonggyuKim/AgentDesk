@@ -1,6 +1,6 @@
 import type { MutableRefObject } from "react";
 import { Container, Graphics, Text, TextStyle, type Application, type Texture } from "pixi.js";
-import type { Agent, Department, SubAgent, Task } from "../../types";
+import type { Agent, Department, RoundTableMeeting, SubAgent, Task } from "../../types";
 import { localeName } from "../../i18n";
 import type { CallbackSnapshot, AnimItem, SubCloneAnimItem } from "./buildScene-types";
 import {
@@ -33,6 +33,7 @@ import {
 import { drawChair, drawDesk, drawPlant, drawWhiteboard } from "./drawing-furniture-a";
 import { drawBookshelf } from "./drawing-furniture-b";
 import { renderDeskAgentAndSubClones } from "./buildScene-department-agent";
+import { matchParticipantToAgent } from "./buildScene-meeting-room";
 import type { ActiveIssueInfo } from "./buildScene-types";
 
 export interface DeptLayout {
@@ -66,6 +67,7 @@ interface BuildDepartmentRoomsParams {
   addedWorkingSubIds: Set<string>;
   nextSubSnapshot: Map<string, { parentAgentId: string; x: number; y: number }>;
   activeIssueByAgent?: Map<string, ActiveIssueInfo>;
+  activeMeetings?: RoundTableMeeting[];
 }
 
 export function buildDepartmentRooms({
@@ -91,11 +93,24 @@ export function buildDepartmentRooms({
   addedWorkingSubIds,
   nextSubSnapshot,
   activeIssueByAgent,
+  activeMeetings,
 }: BuildDepartmentRoomsParams): void {
+  // Build set of agent IDs currently in any active meeting
+  const meetingAgentIds = new Set<string>();
+  if (activeMeetings) {
+    for (const meeting of activeMeetings) {
+      if (meeting.status === "in_progress" && meeting.participant_names) {
+        for (const name of meeting.participant_names) {
+          const matched = matchParticipantToAgent(name, agents);
+          if (matched) meetingAgentIds.add(matched.id);
+        }
+      }
+    }
+  }
   departments.forEach((dept, deptIdx) => {
     const { rx, ry, rw: roomW, rh: roomH, deptAgentRows } = deptLayouts[deptIdx];
     const theme = customThemes?.[dept.id] || DEPT_THEME[dept.id] || DEPT_THEME.dev;
-    const deptAgents = agents.filter((agent) => agent.department_id === dept.id);
+    const deptAgents = agents.filter((agent) => agent.department_id === dept.id && !meetingAgentIds.has(agent.id));
     if (deptAgents.length === 0) return;
     roomRectsRef.current.push({ dept, x: rx, y: ry, w: roomW, h: roomH });
 

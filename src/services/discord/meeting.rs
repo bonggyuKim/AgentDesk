@@ -10,7 +10,7 @@ use crate::services::provider_exec;
 
 use super::formatting::send_long_message_raw;
 use super::org_schema;
-use super::role_map::load_meeting_config as load_meeting_config_from_role_map;
+use super::role_map::load_meeting_config_for_channel;
 use super::settings::{RoleBinding, load_role_prompt};
 use super::{SharedData, rate_limit_wait};
 
@@ -58,6 +58,11 @@ pub(super) struct Meeting {
     pub thread_id: Option<u64>,
     /// Channel to send meeting messages (thread_id if available, else parent channel)
     pub msg_channel: Option<u64>,
+    /// Channel name where the meeting is held (e.g. "meeting-room", "planning-meeting")
+    pub channel_name: Option<String>,
+    /// Cached summaries for rounds that fell outside the transcript window.
+    /// Key: round number, Value: compressed summary text
+    pub round_summaries: std::collections::HashMap<u32, String>,
 }
 
 /// Rule for dynamic summary agent selection based on agenda keywords.
@@ -103,9 +108,19 @@ impl SummaryAgentConfig {
 #[derive(Clone, Debug)]
 pub(super) struct MeetingConfig {
     pub channel_name: String,
+    /// Minimum rounds to run before allowing early consensus exit
     pub max_rounds: u32,
+    /// Absolute maximum rounds (prevents infinite extension). Default: 7
+    pub hard_max_rounds: u32,
     pub summary_agent: SummaryAgentConfig,
     pub available_agents: Vec<MeetingAgentConfig>,
+    /// Discord channel ID to send meeting completion notifications to (optional)
+    pub notify_channel: Option<String>,
+    /// If true, automatically start a follow-up meeting when unresolved items >= 3
+    pub auto_followup: bool,
+    /// Number of recent rounds to include as full text. Older rounds are summarized.
+    /// Default: 3 (meaning in round 5, rounds 1-2 are summarized, 3-5 are full text)
+    pub transcript_window: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -342,20 +357,22 @@ async fn cleanup_meeting_if_current(
 
 // ─── Config Parsing ──────────────────────────────────────────────────────────
 
-/// Load meeting config from org.yaml or role_map.json "meeting" section
-pub(super) fn load_meeting_config() -> Option<MeetingConfig> {
+/// Load meeting config from org.yaml or role_map.json "meeting" section.
+/// If a channel name is provided, searches for the matching meeting config section.
+/// Falls back to the default "meeting" section otherwise.
+pub(super) fn load_meeting_config(channel_name: Option<&str>) -> Option<MeetingConfig> {
     if org_schema::org_schema_exists() {
         if let Some(cfg) = org_schema::load_meeting_config() {
             return Some(cfg);
         }
     }
-    load_meeting_config_from_role_map()
+    load_meeting_config_for_channel(channel_name)
 }
 
-/// Check if a channel name matches the configured meeting channel
+/// Check if a channel name matches any configured meeting channel
 #[allow(dead_code)]
 pub(super) fn is_meeting_channel(channel_name: &str) -> bool {
-    load_meeting_config()
+    load_meeting_config(Some(channel_name))
         .map(|cfg| cfg.channel_name == channel_name)
         .unwrap_or(false)
 }
@@ -370,8 +387,9 @@ pub(super) async fn start_meeting(
     agenda: &str,
     primary_provider: ProviderKind,
     shared: &Arc<SharedData>,
+    channel_name: Option<&str>,
 ) -> Result<Option<String>, Error> {
-    let config = load_meeting_config().ok_or("Meeting config not found in role_map.json")?;
+    let config = load_meeting_config(channel_name).ok_or("Meeting config not found in role_map.json")?;
     let reviewer_provider = primary_provider.counterpart();
 
     let meeting_id = generate_meeting_id();
@@ -398,6 +416,8 @@ pub(super) async fn start_meeting(
                 started_at: chrono::Local::now().to_rfc3339(),
                 thread_id: None,
                 msg_channel: None,
+                channel_name: Some(config.channel_name.clone()),
+                round_summaries: std::collections::HashMap::new(),
             },
         );
     }
@@ -492,26 +512,87 @@ pub(super) async fn start_meeting(
         });
     }
 
-    // Run meeting rounds
-    let max_rounds = config.max_rounds;
-    for round in 1..=max_rounds {
+    // Set all participants to working on PCD (stays working for entire meeting)
+    {
+        let core = shared.core.lock().await;
+        if let Some(m) = core.active_meetings.get(&channel_id).filter(|m| m.id == meeting_id) {
+            for p in &m.participants {
+                update_agent_status_on_pcd(&p.role_id, "working", Some(agenda));
+            }
+        }
+    }
+
+    // Run meeting rounds with auto-extension
+    // max_rounds = minimum rounds before consensus can end meeting early
+    // hard_max_rounds = absolute cap to prevent infinite loops
+    let min_rounds = config.max_rounds;
+    let hard_max = config.hard_max_rounds.max(min_rounds);
+    let mut current_limit = min_rounds;
+    let mut round: u32 = 0;
+
+    let tw = config.transcript_window;
+
+    loop {
+        round += 1;
+        if round > hard_max {
+            break;
+        }
+
         if active_meeting_state(shared, channel_id, &meeting_id).await != ActiveMeetingSlot::Active
         {
             cleanup_meeting_if_current(shared, channel_id, &meeting_id).await;
             return Ok(None);
         }
 
+        // Generate summary for round that is about to fall outside the window
+        if round > tw {
+            let summarize_round = round - tw;
+            let needs_summary = {
+                let core = shared.core.lock().await;
+                core.active_meetings
+                    .get(&channel_id)
+                    .filter(|m| m.id == meeting_id)
+                    .map(|m| !m.round_summaries.contains_key(&summarize_round))
+                    .unwrap_or(false)
+            };
+            if needs_summary {
+                let (transcript_snapshot, agenda_snap, provider_snap) = {
+                    let core = shared.core.lock().await;
+                    let Some(m) = core.active_meetings.get(&channel_id).filter(|m| m.id == meeting_id) else {
+                        cleanup_meeting_if_current(shared, channel_id, &meeting_id).await;
+                        return Ok(None);
+                    };
+                    (m.transcript.clone(), m.agenda.clone(), m.primary_provider.clone())
+                };
+                match generate_round_summary(&transcript_snapshot, summarize_round, &agenda_snap, provider_snap).await {
+                    Ok(summary) if !summary.is_empty() => {
+                        let mut core = shared.core.lock().await;
+                        if let Some(m) = core.active_meetings.get_mut(&channel_id) {
+                            if m.id == meeting_id {
+                                m.round_summaries.insert(summarize_round, summary);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("  ⚠ meeting: failed to generate round {} summary: {e}", summarize_round);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Show round header with current known limit
         rate_limit_wait(shared, msg_channel).await;
         let _ = msg_channel
             .send_message(
                 http,
                 CreateMessage::new()
-                    .content(format!("─── **라운드 {}/{}** ───", round, max_rounds)),
+                    .content(format!("─── **라운드 {}/{}** ───", round, current_limit)),
             )
             .await;
 
         let consensus =
-            match run_meeting_round(http, channel_id, msg_channel, &meeting_id, round, shared).await? {
+            match run_meeting_round(http, channel_id, msg_channel, &meeting_id, round, shared, tw).await? {
                 Some(consensus) => consensus,
                 None => {
                     cleanup_meeting_if_current(shared, channel_id, &meeting_id).await;
@@ -519,14 +600,28 @@ pub(super) async fn start_meeting(
                 }
             };
 
-        // Update round counter
+        // Update round counter and max_rounds in meeting state
         {
             let mut core = shared.core.lock().await;
             match core.active_meetings.get_mut(&channel_id) {
                 Some(m) if m.id == meeting_id => {
                     m.current_round = round;
+                    m.max_rounds = current_limit;
                 }
                 _ => return Ok(None),
+            }
+        }
+
+        // Update ADK with current round progress
+        {
+            let core = shared.core.lock().await;
+            if let Some(m) = core.active_meetings.get(&channel_id).filter(|m| m.id == meeting_id) {
+                if let Some(payload) = build_meeting_status_payload(m) {
+                    let port = shared.api_port;
+                    tokio::spawn(async move {
+                        let _ = post_meeting_status(payload, port).await;
+                    });
+                }
             }
         }
 
@@ -540,6 +635,31 @@ pub(super) async fn start_meeting(
                 .await;
             break;
         }
+
+        // Auto-extension: if we've reached current_limit but no consensus, extend
+        if round >= current_limit && round < hard_max {
+            current_limit = (current_limit + 1).min(hard_max);
+            rate_limit_wait(shared, msg_channel).await;
+            let _ = msg_channel
+                .send_message(
+                    http,
+                    CreateMessage::new().content(format!(
+                        "🔄 **합의 미달 — 라운드 연장** (최대 {}라운드까지)",
+                        hard_max
+                    )),
+                )
+                .await;
+
+            // Update max_rounds in meeting state for ADK display
+            {
+                let mut core = shared.core.lock().await;
+                if let Some(m) = core.active_meetings.get_mut(&channel_id) {
+                    if m.id == meeting_id {
+                        m.max_rounds = current_limit;
+                    }
+                }
+            }
+        }
     }
 
     // Conclude meeting
@@ -552,6 +672,34 @@ pub(super) async fn start_meeting(
     if !save_meeting_record(shared, channel_id, Some(&meeting_id)).await? {
         cleanup_meeting_if_current(shared, channel_id, &meeting_id).await;
         return Ok(None);
+    }
+
+    // Send completion notification to configured channel
+    if let Some(notify_ch) = &config.notify_channel {
+        let notification = {
+            let core = shared.core.lock().await;
+            core.active_meetings
+                .get(&channel_id)
+                .filter(|m| m.id == meeting_id)
+                .map(|m| build_meeting_notification(m, &config.channel_name, config.auto_followup))
+        };
+        if let Some(msg) = notification {
+            if let Ok(ch_id) = notify_ch.parse::<u64>() {
+                let target_channel = ChannelId::new(ch_id);
+                rate_limit_wait(shared, target_channel).await;
+                if let Err(e) = send_long_message_raw(http, target_channel, &msg, shared).await {
+                    eprintln!("  ⚠ meeting: failed to send completion notification: {e}");
+                }
+            }
+        }
+    }
+
+    // Reset all participants to idle on PCD
+    {
+        let core = shared.core.lock().await;
+        if let Some(m) = core.active_meetings.get(&channel_id).filter(|m| m.id == meeting_id) {
+            reset_participants_status_on_pcd(&m.participants);
+        }
     }
 
     // Archive the meeting thread if one was created
@@ -576,13 +724,16 @@ pub(super) async fn cancel_meeting(
         if let Some(m) = core.active_meetings.get_mut(&channel_id) {
             m.status = MeetingStatus::Cancelled;
             let mc = m.msg_channel.map(ChannelId::new).unwrap_or(channel_id);
-            Some(mc)
+            let participants = m.participants.clone();
+            Some((mc, participants))
         } else {
             None
         }
     };
 
-    if let Some(mc) = meeting_info {
+    if let Some((mc, participants)) = meeting_info {
+        // Reset participants to idle on PCD
+        reset_participants_status_on_pcd(&participants);
         // Save whatever transcript we have
         let _ = save_meeting_record(shared, channel_id, None).await;
         cleanup_meeting(shared, channel_id).await;
@@ -791,6 +942,7 @@ async fn run_meeting_round(
     meeting_id: &str,
     round: u32,
     shared: &Arc<SharedData>,
+    transcript_window: u32,
 ) -> Result<Option<bool>, Error> {
     // Snapshot participants and transcript for this round
     let (participants, agenda, primary_provider, reviewer_provider) = {
@@ -815,7 +967,7 @@ async fn run_meeting_round(
             return Ok(None);
         }
 
-        // Get current transcript for context
+        // Get current transcript for context (windowed)
         let transcript_text = {
             let core = shared.core.lock().await;
             let Some(m) = core
@@ -825,11 +977,14 @@ async fn run_meeting_round(
             else {
                 return Ok(None);
             };
-            format_transcript(&m.transcript)
+            format_windowed_transcript(&m.transcript, round, transcript_window, &m.round_summaries)
         };
 
-        // Execute agent turn
-        match execute_agent_turn(
+        // Notify PCD: agent is now speaking (session_info only, status stays working)
+        update_agent_session_info_on_pcd(&participant.role_id, "발언 중");
+
+        // Execute agent turn (retry once on failure)
+        let result = match execute_agent_turn(
             participant,
             &agenda,
             round,
@@ -839,19 +994,55 @@ async fn run_meeting_round(
         )
         .await
         {
-            Ok(response) => {
+            Ok(response) => Ok(response),
+            Err(first_err) => {
+                eprintln!("  ⚠ meeting: {} first attempt failed: {first_err}, retrying...", participant.display_name);
+                rate_limit_wait(shared, msg_channel).await;
+                let _ = msg_channel
+                    .send_message(
+                        http,
+                        CreateMessage::new()
+                            .content(format!("⏳ {} 발언 재시도 중...", participant.display_name)),
+                    )
+                    .await;
+
                 if active_meeting_state(shared, channel_id, meeting_id).await
                     != ActiveMeetingSlot::Active
                 {
                     return Ok(None);
                 }
 
-                // Post to Discord
+                execute_agent_turn(
+                    participant,
+                    &agenda,
+                    round,
+                    &transcript_text,
+                    primary_provider.clone(),
+                    reviewer_provider.clone(),
+                )
+                .await
+            }
+        };
+
+        match result {
+            Ok(response) => {
+                // Notify PCD: agent done speaking (session_info only, status stays working)
+                update_agent_session_info_on_pcd(&participant.role_id, "대기 중");
+
+                if active_meeting_state(shared, channel_id, meeting_id).await
+                    != ActiveMeetingSlot::Active
+                {
+                    return Ok(None);
+                }
+
+                // Post to Discord (don't abort meeting on send failure)
                 let discord_msg = format!(
                     "**[{}]** (R{})\n{}",
                     participant.display_name, round, response
                 );
-                send_long_message_raw(http, msg_channel, &discord_msg, shared).await?;
+                if let Err(e) = send_long_message_raw(http, msg_channel, &discord_msg, shared).await {
+                    eprintln!("  ⚠ meeting: failed to send utterance to Discord: {e}");
+                }
 
                 // Append to transcript
                 {
@@ -870,13 +1061,16 @@ async fn run_meeting_round(
                 }
             }
             Err(e) => {
-                // Skip this agent, post error to thread
+                // Notify PCD: agent failed (session_info only, status stays working)
+                update_agent_session_info_on_pcd(&participant.role_id, "대기 중");
+
+                // Skip this agent after retry failed
                 rate_limit_wait(shared, msg_channel).await;
                 let _ = msg_channel
                     .send_message(
                         http,
                         CreateMessage::new()
-                            .content(format!("⚠️ {} 발언 실패: {}", participant.display_name, e)),
+                            .content(format!("⚠️ {} 발언 실패 (재시도 포함): {}", participant.display_name, e)),
                     )
                     .await;
             }
@@ -915,6 +1109,7 @@ async fn execute_agent_turn(
             prompt_file: participant.prompt_file.clone(),
             provider: None,
             model: None,
+            bot_key: None,
         })
         .unwrap_or_default()
     } else {
@@ -956,7 +1151,9 @@ async fn execute_agent_turn(
         },
     );
 
-    let draft = provider_exec::execute_simple(primary_provider.clone(), draft_prompt).await?;
+    let mut total_tokens: u64 = 0;
+    let (draft, draft_usage) = provider_exec::execute_simple_with_usage(primary_provider.clone(), draft_prompt).await?;
+    total_tokens += draft_usage.input_tokens + draft_usage.output_tokens;
 
     let critique_prompt = format!(
         r#"당신은 회의 발언 초안을 비판적으로 검토하는 리뷰어다.
@@ -997,7 +1194,8 @@ async fn execute_agent_turn(
         },
         draft = draft.trim(),
     );
-    let critique = provider_exec::execute_simple(reviewer_provider, critique_prompt).await?;
+    let (critique, critique_usage) = provider_exec::execute_simple_with_usage(reviewer_provider, critique_prompt).await?;
+    total_tokens += critique_usage.input_tokens + critique_usage.output_tokens;
 
     let final_prompt = format!(
         r#"당신은 라운드 테이블 회의에 참여한 {name}입니다.
@@ -1041,9 +1239,13 @@ async fn execute_agent_turn(
         critique = critique.trim(),
     );
 
-    provider_exec::execute_simple(primary_provider, final_prompt)
-        .await
-        .map(|text| truncate_for_meeting(&text, 1500))
+    let (final_text, final_usage) = provider_exec::execute_simple_with_usage(primary_provider, final_prompt).await?;
+    total_tokens += final_usage.input_tokens + final_usage.output_tokens;
+
+    // Report token usage to PCD (fire-and-forget)
+    update_agent_tokens_on_pcd(&participant.role_id, total_tokens);
+
+    Ok(truncate_for_meeting(&final_text, 1500))
 }
 
 /// Check if majority of participants in a given round used CONSENSUS: keyword
@@ -1123,6 +1325,7 @@ async fn conclude_meeting(
             prompt_file: summary_prompt_file,
             provider: None,
             model: None,
+            bot_key: None,
         })
         .unwrap_or_default()
     } else {
@@ -1382,6 +1585,7 @@ fn build_meeting_status_payload(m: &Meeting) -> Option<serde_json::Value> {
         "reviewer_provider": m.reviewer_provider.as_str(),
         "participant_names": participant_names,
         "total_rounds": total_rounds,
+        "channel_name": m.channel_name,
         "started_at": started_at,
         "completed_at": if m.status == MeetingStatus::Completed { serde_json::Value::from(chrono::Local::now().timestamp_millis()) } else { serde_json::Value::Null },
         "thread_id": m.thread_id.map(|t| t.to_string()),
@@ -1473,6 +1677,301 @@ fn format_transcript(transcript: &[MeetingUtterance]) -> String {
         .join("\n\n")
 }
 
+/// Format transcript with windowed context.
+/// Recent `window` rounds are included as full text.
+/// Older rounds use cached summaries if available, otherwise full text.
+fn format_windowed_transcript(
+    transcript: &[MeetingUtterance],
+    current_round: u32,
+    window: u32,
+    round_summaries: &std::collections::HashMap<u32, String>,
+) -> String {
+    if transcript.is_empty() {
+        return String::new();
+    }
+
+    let window_start = if current_round > window {
+        current_round - window + 1
+    } else {
+        1
+    };
+
+    let mut parts = Vec::new();
+
+    // Collect rounds that need summarized display
+    let summarized_rounds: Vec<u32> = (1..window_start).collect();
+    if !summarized_rounds.is_empty() {
+        let mut summary_parts = Vec::new();
+        for r in &summarized_rounds {
+            if let Some(summary) = round_summaries.get(r) {
+                summary_parts.push(format!("[R{} 요약]: {}", r, summary));
+            } else {
+                // Fallback: include full text for rounds without cached summary
+                for u in transcript.iter().filter(|u| u.round == *r) {
+                    summary_parts.push(format!("[R{} - {}]: {}", u.round, u.display_name, u.content));
+                }
+            }
+        }
+        if !summary_parts.is_empty() {
+            parts.push(format!("--- 이전 라운드 요약 ---\n{}", summary_parts.join("\n")));
+        }
+    }
+
+    // Full text for recent rounds within window
+    let recent: Vec<String> = transcript
+        .iter()
+        .filter(|u| u.round >= window_start)
+        .map(|u| format!("[R{} - {}]: {}", u.round, u.display_name, u.content))
+        .collect();
+    if !recent.is_empty() {
+        if !summarized_rounds.is_empty() {
+            parts.push("--- 최근 발언 전문 ---".to_string());
+        }
+        parts.push(recent.join("\n\n"));
+    }
+
+    parts.join("\n\n")
+}
+
+/// Generate a compressed summary for a specific round's utterances.
+async fn generate_round_summary(
+    transcript: &[MeetingUtterance],
+    round: u32,
+    agenda: &str,
+    provider: ProviderKind,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let round_text: Vec<String> = transcript
+        .iter()
+        .filter(|u| u.round == round)
+        .map(|u| format!("{}: {}", u.display_name, u.content))
+        .collect();
+
+    if round_text.is_empty() {
+        return Ok(String::new());
+    }
+
+    let prompt = format!(
+        r#"다음은 라운드 테이블 회의의 라운드 {round} 발언 기록이다.
+
+안건: {agenda}
+
+발언:
+{text}
+
+지시사항:
+- 이 라운드의 핵심 논점과 결론을 3~5개 bullet point로 요약하라
+- 합의된 사항과 이견이 남은 사항을 구분하라
+- 150자 이내로 간결하게 작성하라
+- 도구나 명령 실행 없이 요약만 작성하라"#,
+        round = round,
+        agenda = agenda,
+        text = round_text.join("\n"),
+    );
+
+    let result = provider_exec::execute_simple(provider, prompt).await?;
+    Ok(truncate_for_meeting(result.trim(), 300))
+}
+
+/// Update agent status on PCD dashboard (fire-and-forget, non-blocking).
+/// Uses the role_id-based endpoint so no UUID lookup is needed.
+fn update_agent_status_on_pcd(role_id: &str, status: &str, session_info: Option<&str>) {
+    let url = format!("http://localhost:8791/api/agents/by-role/{}/status", role_id);
+    let mut body = serde_json::json!({ "status": status });
+    if let Some(info) = session_info {
+        body["session_info"] = serde_json::Value::String(format!("회의 참가 중 — {}", info));
+    } else if status == "idle" {
+        body["session_info"] = serde_json::Value::Null;
+    }
+    let role = role_id.to_string();
+    let status_str = status.to_string();
+    tokio::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("  ⚠ PCD agent status: failed to build HTTP client: {e}");
+                return;
+            }
+        };
+        match client.patch(&url).json(&body).send().await {
+            Ok(resp) => {
+                let code = resp.status();
+                if !code.is_success() {
+                    let text = resp.text().await.unwrap_or_default();
+                    eprintln!("  ⚠ PCD agent status: {role} → {status_str} returned {code}: {text}");
+                }
+            }
+            Err(e) => {
+                eprintln!("  ⚠ PCD agent status: {role} → {status_str} failed: {e}");
+            }
+        }
+    });
+}
+
+/// Update only session_info on PCD (status stays unchanged).
+/// Used during meeting to show speaking/waiting without toggling working/idle.
+fn update_agent_session_info_on_pcd(role_id: &str, info: &str) {
+    let url = format!("http://localhost:8791/api/agents/by-role/{}/status", role_id);
+    let body = serde_json::json!({ "session_info": info });
+    let role = role_id.to_string();
+    let info_str = info.to_string();
+    tokio::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("  ⚠ PCD session_info: failed to build HTTP client: {e}");
+                return;
+            }
+        };
+        match client.patch(&url).json(&body).send().await {
+            Ok(resp) if !resp.status().is_success() => {
+                let text = resp.text().await.unwrap_or_default();
+                eprintln!("  ⚠ PCD session_info: {role} → {info_str} failed: {text}");
+            }
+            Err(e) => {
+                eprintln!("  ⚠ PCD session_info: {role} → {info_str} failed: {e}");
+            }
+            _ => {}
+        }
+    });
+}
+
+/// Reset all meeting participants to idle on PCD
+fn reset_participants_status_on_pcd(participants: &[MeetingParticipant]) {
+    for p in participants {
+        update_agent_status_on_pcd(&p.role_id, "idle", None);
+    }
+}
+
+/// Report token usage for an agent to PCD (fire-and-forget).
+/// Increments stats_tokens on the agents table.
+fn update_agent_tokens_on_pcd(role_id: &str, tokens: u64) {
+    if tokens == 0 {
+        return;
+    }
+    let url = format!(
+        "http://localhost:8791/api/agents/by-role/{}/tokens",
+        role_id
+    );
+    let body = serde_json::json!({ "tokens": tokens });
+    tokio::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let _ = client.post(&url).json(&body).send().await;
+    });
+}
+
+/// Count unresolved items in meeting summary.
+/// Looks for patterns like "미합의", "이견", "추가 논의", "미결", bullet items under unresolved sections.
+fn count_unresolved_items(summary: &str) -> usize {
+    let lower = summary.to_lowercase();
+    let mut count = 0;
+
+    // Count lines that start with "- " under unresolved/disagreement sections
+    let mut in_unresolved_section = false;
+    for line in summary.lines() {
+        let trimmed = line.trim();
+        let trimmed_lower = trimmed.to_lowercase();
+
+        // Detect section headers related to unresolved items
+        if trimmed_lower.contains("미합의")
+            || trimmed_lower.contains("미결")
+            || trimmed_lower.contains("이견")
+            || trimmed_lower.contains("추가 논의")
+            || trimmed_lower.contains("unresolved")
+        {
+            in_unresolved_section = true;
+            continue;
+        }
+
+        // New section header resets
+        if trimmed.starts_with("####") || trimmed.starts_with("###") || trimmed.starts_with("##") {
+            in_unresolved_section = false;
+            continue;
+        }
+
+        // Count bullet items in unresolved section
+        if in_unresolved_section && (trimmed.starts_with("- ") || trimmed.starts_with("* ")) {
+            count += 1;
+        }
+    }
+
+    // Fallback: if no structured section found, count keyword occurrences
+    if count == 0 {
+        for keyword in &["미합의", "미결", "이견이 남", "추가 논의 필요"] {
+            count += lower.matches(keyword).count();
+        }
+    }
+
+    count
+}
+
+/// Build a concise notification message for meeting completion
+fn build_meeting_notification(m: &Meeting, room_name: &str, auto_followup: bool) -> String {
+    let status_label = match &m.status {
+        MeetingStatus::Completed => "✅ 완료",
+        MeetingStatus::Cancelled => "🛑 취소",
+        _ => "📋 진행중",
+    };
+    let total_rounds = effective_round_count(m);
+    let participants: Vec<&str> = m.participants.iter().map(|p| p.display_name.as_str()).collect();
+
+    let mut msg = format!(
+        "**📢 회의 알림 — {}**\n\n**안건:** {}\n**상태:** {} ({}라운드)\n**참가자:** {}\n**회의실:** {}\n",
+        status_label,
+        m.agenda,
+        status_label,
+        total_rounds,
+        participants.join(", "),
+        room_name,
+    );
+
+    // Count unresolved items from summary
+    let unresolved_count = m.summary.as_deref().map(count_unresolved_items).unwrap_or(0);
+
+    // Append summary if available (truncate to fit Discord 2000 char limit, UTF-8 safe)
+    if let Some(summary) = &m.summary {
+        let summary_trimmed = summary.trim();
+        if !summary_trimmed.is_empty() {
+            msg.push_str("\n**📝 요약:**\n");
+            // Reserve space for header (~400 chars) + followup footer
+            let max_summary_chars = 1400;
+            if summary_trimmed.chars().count() > max_summary_chars {
+                let truncated: String = summary_trimmed.chars().take(max_summary_chars).collect();
+                msg.push_str(&truncated);
+                msg.push_str("...\n\n_(전문은 회의록 파일 참조)_");
+            } else {
+                msg.push_str(summary_trimmed);
+            }
+        }
+    }
+
+    // Follow-up suggestion when unresolved items >= 3
+    if unresolved_count >= 3 && m.status == MeetingStatus::Completed {
+        msg.push_str(&format!(
+            "\n\n⚠️ **미합의 사항 {}건** — {}",
+            unresolved_count,
+            if auto_followup {
+                "후속 회의를 자동 시작합니다."
+            } else {
+                "후속 회의를 진행할까요? (`/meeting start 후속: <안건>`)"
+            }
+        ));
+    }
+
+    msg
+}
+
 /// Remove meeting from active_meetings
 async fn cleanup_meeting(shared: &Arc<SharedData>, channel_id: ChannelId) {
     let mut core = shared.core.lock().await;
@@ -1489,6 +1988,7 @@ pub(super) async fn handle_meeting_command(
     text: &str,
     default_provider: ProviderKind,
     shared: &Arc<SharedData>,
+    channel_name: Option<String>,
 ) -> Result<bool, Error> {
     let text = text.trim().to_string();
 
@@ -1522,6 +2022,7 @@ pub(super) async fn handle_meeting_command(
         let shared_clone = shared.clone();
         let agenda = request.agenda.clone();
         let primary_provider = request.primary_provider;
+        let ch_name = channel_name.clone();
 
         // Spawn meeting as a background task so it doesn't block message handling
         tokio::spawn(async move {
@@ -1531,6 +2032,7 @@ pub(super) async fn handle_meeting_command(
                 &agenda,
                 primary_provider,
                 &shared_clone,
+                ch_name.as_deref(),
             )
             .await
             {
@@ -1576,7 +2078,7 @@ mod tests {
     use super::{
         ActiveMeetingSlot, Meeting, MeetingStatus, MeetingUtterance, ProviderKind,
         build_meeting_status_payload, effective_round_count, meeting_slot_state,
-        parse_meeting_start_text,
+        parse_meeting_start_text, count_unresolved_items,
     };
     use serde_json::json;
 
@@ -1616,6 +2118,8 @@ mod tests {
             started_at: "2026-03-06T00:00:00+09:00".to_string(),
             thread_id: None,
             msg_channel: None,
+            channel_name: None,
+            round_summaries: std::collections::HashMap::new(),
         }
     }
 

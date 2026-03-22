@@ -548,10 +548,24 @@ pub fn is_ai_supported() -> bool {
 /// Used for short synchronous tasks like meeting participant selection.
 /// This is a blocking function — call from tokio::task::spawn_blocking.
 pub fn execute_command_simple(prompt: &str) -> Result<String, String> {
+    let (text, _) = execute_command_simple_json(prompt)?;
+    Ok(text)
+}
+
+/// Execute a simple Claude CLI command and return both text result and token usage.
+/// Uses --output-format json to parse usage from the response.
+pub fn execute_command_simple_json(
+    prompt: &str,
+) -> Result<(String, crate::services::provider_exec::TokenUsage), String> {
+    use crate::services::provider_exec::TokenUsage;
+    use std::time::{Duration, Instant};
+
+    const TIMEOUT: Duration = Duration::from_secs(120);
+
     let claude_bin = get_claude_path().ok_or("Claude CLI not found")?;
 
     let mut child = Command::new(claude_bin)
-        .args(["-p", "--output-format", "text"])
+        .args(["-p", "--output-format", "json", "--max-turns", "1"])
         .env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "4096")
         .env_remove("CLAUDECODE")
         .stdin(Stdio::piped())
@@ -564,16 +578,61 @@ pub fn execute_command_simple(prompt: &str) -> Result<String, String> {
         let _ = stdin.write_all(prompt.as_bytes());
     }
 
+    // Poll child with timeout to avoid indefinite hangs
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "Claude CLI timed out after {}s",
+                        TIMEOUT.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(format!("Failed to wait for process: {}", e)),
+        }
+    }
+
     let output = child
         .wait_with_output()
         .map_err(|e| format!("Failed to read output: {}", e))?;
 
     if output.status.success() {
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if text.is_empty() {
-            Err("Empty response from Claude".to_string())
-        } else {
-            Ok(text)
+        let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if raw.is_empty() {
+            return Err("Empty response from Claude".to_string());
+        }
+
+        // Parse JSON response
+        match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(json) => {
+                let result = json
+                    .get("result")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+
+                let usage = json.get("usage").map(|u| TokenUsage {
+                    input_tokens: u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                    output_tokens: u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                }).unwrap_or_default();
+
+                if result.is_empty() {
+                    Err("Empty result in Claude JSON response".to_string())
+                } else {
+                    Ok((result, usage))
+                }
+            }
+            Err(_) => {
+                // Fallback: treat as plain text (shouldn't happen with --output-format json)
+                Ok((raw, TokenUsage::default()))
+            }
         }
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();

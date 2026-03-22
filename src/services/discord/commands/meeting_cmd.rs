@@ -27,6 +27,12 @@ pub(in crate::services::discord) async fn cmd_meeting(
 
     let http = ctx.serenity_context().http.clone();
     let shared = ctx.data().shared.clone();
+    // Resolve channel name for meeting config lookup
+    let channel_name = ctx.channel_id()
+        .to_channel(&ctx.serenity_context().http)
+        .await
+        .ok()
+        .and_then(|ch| ch.guild().map(|gc| gc.name.clone()));
 
     match action.as_str() {
         "start" => {
@@ -50,6 +56,7 @@ pub(in crate::services::discord) async fn cmd_meeting(
             let agenda_owned = agenda_text.to_string();
             // Spawn as background task
             let spawn_provider = selected_provider.clone();
+            let ch_name = channel_name.clone();
             tokio::spawn(async move {
                 match meeting::start_meeting(
                     &*http,
@@ -57,6 +64,7 @@ pub(in crate::services::discord) async fn cmd_meeting(
                     &agenda_owned,
                     spawn_provider,
                     &shared,
+                    ch_name.as_deref(),
                 )
                 .await
                 {

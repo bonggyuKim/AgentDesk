@@ -34,16 +34,18 @@ use serde_json::json;
 
 use crate::db::Db;
 use crate::engine::PolicyEngine;
+use crate::server::ws::BroadcastTx;
 
 /// Shared application state passed to all route handlers.
 #[derive(Clone)]
 pub struct AppState {
     pub db: Db,
     pub engine: PolicyEngine,
+    pub broadcast_tx: BroadcastTx,
 }
 
-pub fn api_router(db: Db, engine: PolicyEngine) -> Router {
-    let state = AppState { db, engine };
+pub fn api_router(db: Db, engine: PolicyEngine, broadcast_tx: BroadcastTx) -> Router {
+    let state = AppState { db, engine, broadcast_tx };
 
     Router::new()
         .route("/health", get(health))
@@ -69,6 +71,14 @@ pub fn api_router(db: Db, engine: PolicyEngine) -> Router {
             post(onboarding::generate_prompt),
         )
         .route("/agent-channels", get(agents::agent_channels))
+        .route(
+            "/agents/by-role/{role_id}/status",
+            patch(agents::agent_status_by_role),
+        )
+        .route(
+            "/agents/by-role/{role_id}/tokens",
+            post(agents::agent_tokens_by_role),
+        )
         .route("/agents/{id}/offices", get(agents::agent_offices))
         .route("/agents/{id}/signal", post(agents::agent_signal))
         .route("/agents/{id}/cron", get(cron_api::agent_cron_jobs))
@@ -208,6 +218,10 @@ pub fn api_router(db: Db, engine: PolicyEngine) -> Router {
         .route(
             "/settings/runtime-config",
             get(settings::get_runtime_config).put(settings::put_runtime_config),
+        )
+        .route(
+            "/settings/meeting-rooms",
+            get(settings::list_meeting_rooms),
         )
         // Dispatched sessions
         .route(

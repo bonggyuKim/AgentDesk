@@ -252,6 +252,57 @@ pub async fn get_runtime_config(
     )
 }
 
+/// GET /api/settings/meeting-rooms
+/// Returns the meeting room configurations from role_map.json (byChannelName section).
+pub async fn list_meeting_rooms(
+    State(_state): State<AppState>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let root = match crate::cli::agentdesk_runtime_root() {
+        Some(r) => r,
+        None => {
+            return (
+                StatusCode::OK,
+                Json(json!({"meeting_rooms": []})),
+            );
+        }
+    };
+
+    let role_map_path = root.join("config").join("role_map.json");
+    let contents = match std::fs::read_to_string(&role_map_path) {
+        Ok(s) => s,
+        Err(_) => {
+            return (StatusCode::OK, Json(json!({"meeting_rooms": []})));
+        }
+    };
+
+    let role_map: serde_json::Value = match serde_json::from_str(&contents) {
+        Ok(v) => v,
+        Err(_) => {
+            return (StatusCode::OK, Json(json!({"meeting_rooms": []})));
+        }
+    };
+
+    let by_channel_name = role_map
+        .get("byChannelName")
+        .and_then(|v| v.as_object());
+
+    let rooms: Vec<serde_json::Value> = match by_channel_name {
+        Some(map) => map
+            .iter()
+            .map(|(name, entry)| {
+                json!({
+                    "channel_name": name,
+                    "role_id": entry.get("roleId").and_then(|v| v.as_str()),
+                    "channel_id": entry.get("channelId").and_then(|v| v.as_str()),
+                })
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+
+    (StatusCode::OK, Json(json!({"meeting_rooms": rooms})))
+}
+
 /// PUT /api/settings/runtime-config
 pub async fn put_runtime_config(
     State(state): State<AppState>,

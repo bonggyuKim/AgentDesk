@@ -38,11 +38,16 @@ fn parse_role_binding(value: &serde_json::Value) -> Option<RoleBinding> {
         .get("model")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let bot_key = obj
+        .get("botKey")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     Some(RoleBinding {
         role_id,
         prompt_file,
         provider,
         model,
+        bot_key,
     })
 }
 
@@ -215,15 +220,44 @@ fn parse_summary_agent_config(value: &serde_json::Value) -> Option<SummaryAgentC
     })
 }
 
-pub(super) fn load_meeting_config() -> Option<MeetingConfig> {
+/// Load meeting config by channel name. Searches all meeting config sections
+/// (e.g. "meeting", "planning_meeting") for one whose `channel_name` matches.
+/// Falls back to the default "meeting" section if no channel name is given.
+pub(super) fn load_meeting_config_for_channel(channel_name: Option<&str>) -> Option<MeetingConfig> {
     let json = load_role_map_json()?;
-    let meeting = json.get("meeting")?;
+
+    // Collect all meeting config candidates (top-level objects with a "channel_name" key)
+    let candidates: Vec<&serde_json::Value> = json
+        .as_object()?
+        .values()
+        .filter(|v| v.get("channel_name").and_then(|c| c.as_str()).is_some())
+        .collect();
+
+    let meeting = if let Some(cname) = channel_name {
+        // Find the config whose channel_name matches the given channel
+        candidates
+            .iter()
+            .find(|v| {
+                v.get("channel_name")
+                    .and_then(|c| c.as_str())
+                    .map(|c| c == cname)
+                    .unwrap_or(false)
+            })
+            .copied()
+            .or_else(|| json.get("meeting"))? // fallback to default
+    } else {
+        json.get("meeting")?
+    };
 
     let channel_name = meeting.get("channel_name")?.as_str()?.to_string();
     let max_rounds = meeting
         .get("max_rounds")
         .and_then(|v| v.as_u64())
         .unwrap_or(3) as u32;
+    let hard_max_rounds = meeting
+        .get("hard_max_rounds")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(7) as u32;
     let summary_agent = parse_summary_agent_config(meeting.get("summary_agent")?)?;
 
     let agents_arr = meeting.get("available_agents")?.as_array()?;
@@ -258,10 +292,29 @@ pub(super) fn load_meeting_config() -> Option<MeetingConfig> {
         });
     }
 
+    let notify_channel = meeting
+        .get("notify_channel")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let auto_followup = meeting
+        .get("auto_followup")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let transcript_window = meeting
+        .get("transcript_window")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(3) as u32;
+
     Some(MeetingConfig {
         channel_name,
         max_rounds,
+        hard_max_rounds,
         summary_agent,
         available_agents,
+        notify_channel,
+        auto_followup,
+        transcript_window,
     })
 }

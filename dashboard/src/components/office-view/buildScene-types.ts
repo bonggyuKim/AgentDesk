@@ -1,6 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { Application, AnimatedSprite, Container, Graphics, Sprite, Text, Texture } from "pixi.js";
-import type { Agent, Department, RoundTableMeeting, SubAgent, Task } from "../../types";
+import type { Agent, Department, MeetingRoomConfig, RoundTableMeeting, SubAgent, Task } from "../../types";
 import type { ThemeMode } from "../../ThemeContext";
 import type { Delivery, RoomRect, SubCloneBurstParticle, WallClockVisual } from "./model";
 import type { SupportedLocale } from "./themes-locale";
@@ -19,6 +19,10 @@ export interface DataSnapshot {
   meetingPresence?: Array<{ agent_id: string; until: number }>;
   customDeptThemes?: Record<string, { floor1: number; floor2: number; wall: number; accent: number }>;
   activeMeeting?: RoundTableMeeting | null;
+  /** All in-progress meetings (for multi-room rendering) */
+  activeMeetings?: RoundTableMeeting[];
+  /** Meeting room definitions from role_map.json */
+  meetingRoomConfigs?: MeetingRoomConfig[];
   activeIssueByAgent?: Map<string, ActiveIssueInfo>;
 }
 

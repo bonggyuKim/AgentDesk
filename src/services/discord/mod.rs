@@ -58,8 +58,9 @@ use restart_report::flush_restart_reports;
 use router::{handle_event, handle_text_message};
 use runtime_store::worktrees_root;
 use settings::{
-    RoleBinding, channel_supports_provider, channel_upload_dir, cleanup_old_uploads,
-    load_bot_settings, resolve_role_binding, save_bot_settings,
+    RoleBinding, channel_supports_provider, channel_supports_provider_with_bot_key,
+    channel_upload_dir, cleanup_old_uploads, discord_token_hash, load_bot_settings,
+    resolve_role_binding, save_bot_settings,
 };
 use shared_memory::{
     append_shared_memory_turn, build_shared_memory_context, latest_shared_memory_ts,

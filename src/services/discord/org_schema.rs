@@ -190,6 +190,7 @@ pub(super) fn resolve_role_binding(
         prompt_file,
         provider,
         model,
+        bot_key: None,
     })
 }
 
@@ -315,8 +316,12 @@ pub(super) fn load_meeting_config() -> Option<MeetingConfig> {
     Some(MeetingConfig {
         channel_name: meeting_def.channel_name.clone(),
         max_rounds: meeting_def.max_rounds.unwrap_or(3),
+        hard_max_rounds: 7,
         summary_agent,
         available_agents,
+        notify_channel: None,
+        auto_followup: false,
+        transcript_window: 3,
     })
 }
 

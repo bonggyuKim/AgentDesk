@@ -27,6 +27,8 @@ interface BuildMeetingRoomParams {
   meetingRoomY: number;
   OFFICE_W: number;
   activeMeeting: RoundTableMeeting | null;
+  /** Optional room label (channel name) for multi-room support */
+  roomLabel?: string;
   cbRef: MutableRefObject<CallbackSnapshot>;
   wallClocksRef: MutableRefObject<WallClockVisual[]>;
   agentPosRef: MutableRefObject<Map<string, { x: number; y: number }>>;
@@ -43,7 +45,7 @@ const SEAT_OFFSETS: Array<{ dx: number; dy: number; dir: string }> = [
   { dx: -46, dy: 4, dir: "R" },     // seat 6: left-center
 ];
 
-function matchParticipantToAgent(
+export function matchParticipantToAgent(
   name: string,
   agents: Agent[],
 ): Agent | null {
@@ -86,6 +88,7 @@ export function buildMeetingRoom({
   meetingRoomY,
   OFFICE_W,
   activeMeeting,
+  roomLabel,
   cbRef,
   wallClocksRef,
   agentPosRef,
@@ -126,7 +129,16 @@ export function buildMeetingRoom({
   wallClocksRef.current.push(drawWallClock(room, rx + rw - 40, ry + 18));
 
   // Room sign
-  const signW = isActive ? 120 : 84;
+  const roomDisplayName = roomLabel && roomLabel !== "meeting-room"
+    ? roomLabel.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+    : null;
+  const defaultSignLabel = isActive
+    ? `🔴 ${pickLocale(activeLocale, LOCALE_TEXT.meetingInProgress)}`
+    : pickLocale(activeLocale, LOCALE_TEXT.meetingRoom);
+  const signLabel = roomDisplayName
+    ? (isActive ? `🔴 ${roomDisplayName}` : `🗣️ ${roomDisplayName}`)
+    : defaultSignLabel;
+  const signW = Math.max(isActive ? 120 : 84, signLabel.length * 7 + 16);
   const signBg = new Graphics();
   signBg.roundRect(rx + rw / 2 - signW / 2 + 1, ry - 3, signW, 18, 4).fill({ color: 0x000000, alpha: 0.12 });
   signBg.roundRect(rx + rw / 2 - signW / 2, ry - 4, signW, 18, 4).fill(
@@ -135,9 +147,6 @@ export function buildMeetingRoom({
   room.addChild(signBg);
 
   const signTextColor = isDark ? 0xffffff : contrastTextColor(isActive ? 0xdc2626 : meetingTheme.accent);
-  const signLabel = isActive
-    ? `🔴 ${pickLocale(activeLocale, LOCALE_TEXT.meetingInProgress)}`
-    : pickLocale(activeLocale, LOCALE_TEXT.meetingRoom);
   const signTxt = new Text({
     text: signLabel,
     style: new TextStyle({

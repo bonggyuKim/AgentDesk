@@ -358,6 +358,8 @@ function AppShell({ wsConnected, wsRef, notifications, pushNotification, dismiss
                 notifications={notifications}
                 auditLogs={auditLogs}
                 activeMeeting={roundTableMeetings.find((m) => m.status === "in_progress") ?? null}
+                activeMeetings={roundTableMeetings.filter((m) => m.status === "in_progress")}
+                meetingRoomConfigs={settings.meetingRooms}
                 kanbanCards={kanbanCards}
                 onNavigateToKanban={() => setView("kanban")}
                 onSelectAgent={(agent) => setOfficeInfoAgent(agent)}

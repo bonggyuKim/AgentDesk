@@ -44,6 +44,8 @@ pub(super) struct RoleBinding {
     pub provider: Option<ProviderKind>,
     /// Optional model override (e.g. "opus", "sonnet", "haiku")
     pub model: Option<String>,
+    /// Optional bot key filter — when set, only the bot with this hash key responds
+    pub bot_key: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,8 +68,32 @@ pub(super) fn channel_supports_provider(
     is_dm: bool,
     role_binding: Option<&RoleBinding>,
 ) -> bool {
+    channel_supports_provider_with_bot_key(provider, channel_name, is_dm, role_binding, None)
+}
+
+/// Extended version that also checks bot_key filtering.
+/// When `current_bot_key` is provided and the role binding has a `botKey`,
+/// only the matching bot is allowed to respond.
+pub(super) fn channel_supports_provider_with_bot_key(
+    provider: &ProviderKind,
+    channel_name: Option<&str>,
+    is_dm: bool,
+    role_binding: Option<&RoleBinding>,
+    current_bot_key: Option<&str>,
+) -> bool {
     if is_dm {
         return provider.is_supported();
+    }
+
+    // If role binding specifies a bot_key, only that specific bot may respond
+    if let Some(binding) = role_binding {
+        if let Some(ref required_bot_key) = binding.bot_key {
+            if let Some(current) = current_bot_key {
+                if current != required_bot_key {
+                    return false;
+                }
+            }
+        }
     }
 
     if let Some(bound_provider) = role_binding.and_then(|binding| binding.provider.as_ref()) {
@@ -824,6 +850,7 @@ mod tests {
             prompt_file: "/tmp/test.md".to_string(),
             provider: Some(ProviderKind::Claude),
             model: None,
+            bot_key: None,
         };
 
         // With a role binding specifying Claude, only Claude should match

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { Application, Container, Graphics, Text, Texture } from "pixi.js";
-import type { Agent, AuditLogEntry, Department, KanbanCard, RoundTableMeeting, Task, SubAgent } from "../types";
+import type { Agent, AuditLogEntry, Department, KanbanCard, MeetingRoomConfig, RoundTableMeeting, Task, SubAgent } from "../types";
 import type { ThemeMode } from "../ThemeContext";
 import type { UiLanguage } from "../i18n";
 import { buildSpriteMap } from "./AgentAvatar";
@@ -34,6 +34,8 @@ interface OfficeViewProps {
   notifications?: Notification[];
   auditLogs?: AuditLogEntry[];
   activeMeeting?: RoundTableMeeting | null;
+  activeMeetings?: RoundTableMeeting[];
+  meetingRoomConfigs?: MeetingRoomConfig[];
   kanbanCards?: KanbanCard[];
   onNavigateToKanban?: () => void;
   onSelectAgent?: (agent: Agent) => void;
@@ -95,6 +97,8 @@ export default function OfficeView({
   notifications = EMPTY_NOTIFICATIONS,
   auditLogs = EMPTY_AUDIT_LOGS,
   activeMeeting = null,
+  activeMeetings,
+  meetingRoomConfigs,
   kanbanCards,
   onNavigateToKanban,
   onSelectAgent,
@@ -156,6 +160,8 @@ export default function OfficeView({
     subAgents,
     customDeptThemes,
     activeMeeting,
+    activeMeetings,
+    meetingRoomConfigs,
     meetingPresence,
   });
   // Build active issue lookup map from kanban cards
@@ -173,7 +179,7 @@ export default function OfficeView({
     }
     return map;
   }, [kanbanCards]);
-  dataRef.current = { departments, agents, tasks: EMPTY_TASKS, subAgents, customDeptThemes, activeMeeting, meetingPresence, activeIssueByAgent };
+  dataRef.current = { departments, agents, tasks: EMPTY_TASKS, subAgents, customDeptThemes, activeMeeting, activeMeetings, meetingRoomConfigs, meetingPresence, activeIssueByAgent };
 
   const cbRef = useRef<CallbackSnapshot>({
     onSelectAgent: onSelectAgent ?? (() => {}),

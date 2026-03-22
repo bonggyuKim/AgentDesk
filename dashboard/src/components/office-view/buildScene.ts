@@ -14,6 +14,7 @@ import {
 } from "./model";
 import { DEFAULT_BREAK_THEME, DEFAULT_MEETING_THEME, applyOfficeThemeMode } from "./themes-locale";
 import type { BuildOfficeSceneContext } from "./buildScene-types";
+import type { RoundTableMeeting } from "../../types";
 import { buildCeoAndHallway } from "./buildScene-ceo-hallway";
 import { buildDepartmentRooms } from "./buildScene-departments";
 import { buildMeetingRoom } from "./buildScene-meeting-room";
@@ -94,8 +95,30 @@ export function buildOfficeScene(context: BuildOfficeSceneContext): void {
     unreadAgentIds: unread,
     customDeptThemes: customThemes,
     activeMeeting,
+    activeMeetings,
+    meetingRoomConfigs,
     activeIssueByAgent,
   } = dataRef.current;
+
+  // Build list of meeting rooms to render based on role_map.json configs
+  const meetingRooms: Array<{ meeting: RoundTableMeeting | null; label?: string }> = [];
+  if (meetingRoomConfigs && meetingRoomConfigs.length > 0) {
+    // One room per configured meeting channel
+    for (const cfg of meetingRoomConfigs) {
+      const match = activeMeetings?.find((m) => m.channel_name === cfg.channelName)
+        ?? (activeMeeting?.channel_name === cfg.channelName ? activeMeeting : null);
+      meetingRooms.push({ meeting: match ?? null, label: cfg.channelName });
+    }
+  } else if (activeMeetings && activeMeetings.length > 0) {
+    // Fallback: one room per active meeting
+    for (const m of activeMeetings) {
+      meetingRooms.push({ meeting: m, label: m.channel_name ?? undefined });
+    }
+  }
+  // Always at least one meeting room
+  if (meetingRooms.length === 0) {
+    meetingRooms.push({ meeting: activeMeeting ?? null });
+  }
 
   const previousSubSnapshot = subCloneSnapshotRef.current;
   const currentWorkingSubIds = new Set(subAgents.filter((sub) => sub.status === "working").map((sub) => sub.id));
@@ -141,7 +164,8 @@ export function buildOfficeScene(context: BuildOfficeSceneContext): void {
 
   if (deptCountFiltered === 0) {
     const meetingRoomY = CEO_ZONE_H + HALLWAY_H;
-    const breakRoomY = meetingRoomY + MEETING_ROOM_H + BREAK_ROOM_GAP;
+    const totalMeetingH = meetingRooms.length * MEETING_ROOM_H + (meetingRooms.length - 1) * BREAK_ROOM_GAP;
+    const breakRoomY = meetingRoomY + totalMeetingH + BREAK_ROOM_GAP;
     const totalH = breakRoomY + BREAK_ROOM_H + 30;
     totalHRef.current = totalH;
     app.renderer.resize(OFFICE_W, totalH);
@@ -155,21 +179,24 @@ export function buildOfficeScene(context: BuildOfficeSceneContext): void {
       isDark,
     });
 
-    buildMeetingRoom({
-      app,
-      textures,
-      agents,
-      spriteMap,
-      activeLocale,
-      meetingTheme,
-      isDark,
-      meetingRoomY,
-      OFFICE_W,
-      activeMeeting: activeMeeting ?? null,
-      cbRef,
-      wallClocksRef,
-      agentPosRef,
-    });
+    for (let mi = 0; mi < meetingRooms.length; mi++) {
+      buildMeetingRoom({
+        app,
+        textures,
+        agents,
+        spriteMap,
+        activeLocale,
+        meetingTheme,
+        isDark,
+        meetingRoomY: meetingRoomY + mi * (MEETING_ROOM_H + BREAK_ROOM_GAP),
+        OFFICE_W,
+        activeMeeting: meetingRooms[mi].meeting,
+        roomLabel: meetingRooms[mi].label,
+        cbRef,
+        wallClocksRef,
+        agentPosRef,
+      });
+    }
 
     buildBreakRoom({
       app,
@@ -259,7 +286,8 @@ export function buildOfficeScene(context: BuildOfficeSceneContext): void {
 
   const lastRowY = curY - roomGap;
   const meetingRoomY = lastRowY + HALLWAY_H;
-  const breakRoomY = meetingRoomY + MEETING_ROOM_H + BREAK_ROOM_GAP;
+  const totalMeetingH = meetingRooms.length * MEETING_ROOM_H + (meetingRooms.length - 1) * BREAK_ROOM_GAP;
+  const breakRoomY = meetingRoomY + totalMeetingH + BREAK_ROOM_GAP;
   const totalH = breakRoomY + BREAK_ROOM_H + 30;
   totalHRef.current = totalH;
 
@@ -297,24 +325,28 @@ export function buildOfficeScene(context: BuildOfficeSceneContext): void {
     addedWorkingSubIds,
     nextSubSnapshot,
     activeIssueByAgent,
+    activeMeetings: activeMeetings ?? (activeMeeting ? [activeMeeting] : []),
   });
   subCloneSnapshotRef.current = nextSubSnapshot;
 
-  buildMeetingRoom({
-    app,
-    textures,
-    agents,
-    spriteMap,
-    activeLocale,
-    meetingTheme,
-    isDark,
-    meetingRoomY,
-    OFFICE_W,
-    activeMeeting: activeMeeting ?? null,
-    cbRef,
-    wallClocksRef,
-    agentPosRef,
-  });
+  for (let mi = 0; mi < meetingRooms.length; mi++) {
+    buildMeetingRoom({
+      app,
+      textures,
+      agents,
+      spriteMap,
+      activeLocale,
+      meetingTheme,
+      isDark,
+      meetingRoomY: meetingRoomY + mi * (MEETING_ROOM_H + BREAK_ROOM_GAP),
+      OFFICE_W,
+      activeMeeting: meetingRooms[mi].meeting,
+      roomLabel: meetingRooms[mi].label,
+      cbRef,
+      wallClocksRef,
+      agentPosRef,
+    });
+  }
 
   buildBreakRoom({
     app,

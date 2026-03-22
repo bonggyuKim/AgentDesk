@@ -332,6 +332,7 @@ export interface RoundTableMeeting {
   reviewer_provider: string | null;
   participant_names: string[];
   total_rounds: number;
+  channel_name?: string | null;
   issues_created: number;
   proposed_issues: ProposedIssue[] | null;
   issue_creation_results: IssueCreationResult[] | null;
@@ -612,6 +613,12 @@ export interface OfficePackProfile {
 
 export type OfficePackProfiles = Partial<Record<WorkflowPackKey, OfficePackProfile>>;
 
+export interface MeetingRoomConfig {
+  key: string;
+  channelName: string;
+  maxRounds: number;
+}
+
 export interface CompanySettings {
   companyName: string;
   ceoName: string;
@@ -626,6 +633,7 @@ export interface CompanySettings {
   messengerChannels?: MessengerChannelsConfig;
   officePackProfiles?: OfficePackProfiles;
   officePackHydratedPacks?: string[];
+  meetingRooms?: MeetingRoomConfig[];
 }
 
 export const DEFAULT_SETTINGS: CompanySettings = {
