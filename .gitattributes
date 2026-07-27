@@ -17,3 +17,8 @@ docs/generated/module-inventory.md merge=regen-inventory
 docs/generated/route-inventory.md merge=regen-inventory
 docs/generated/worker-inventory.md merge=regen-inventory
 docs/generated/giant-file-registry.md merge=regen-inventory
+
+# sqlx 는 마이그레이션 파일 내용의 체크섬을 DB(_sqlx_migrations)에 기록하고
+# 부팅 때 대조한다. autocrlf 로 CRLF 체크아웃되면 체크섬이 전부 어긋나
+# "migration N was previously applied but has been modified" 로 기동이 실패한다.
+*.sql text eol=lf
