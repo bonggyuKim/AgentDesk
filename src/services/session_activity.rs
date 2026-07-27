@@ -104,6 +104,15 @@ impl SessionActivityResolver {
 
         resolve_effective_state_with(
             &local_host_aliases,
+            // Without tmux (Windows) both pane probes are hard-coded `false`, so
+            // the local-host branch reported EVERY local session as not-live: a
+            // genuinely running turn read back as `idle` on
+            // `/api/agents/:id/turn` while `sessions.status` still said
+            // `turn_active`, and `/turn/stop` refused with 409 because
+            // `is_working` was false. With no pane to probe, heartbeat recency is
+            // the only truthful liveness signal — the same rule remote hosts
+            // already use — so the tmux branch must not be taken at all.
+            cfg!(unix),
             session_key,
             raw_status,
             active_dispatch_id,
@@ -138,6 +147,7 @@ impl SessionActivityResolver {
         let mut never_ready = |_tmux_name: &str| false;
         resolve_effective_state_with(
             &no_local_aliases,
+            false,
             session_key,
             raw_status,
             active_dispatch_id,
@@ -179,6 +189,10 @@ fn load_local_host_aliases() -> HashSet<String> {
 #[allow(clippy::too_many_arguments)]
 fn resolve_effective_state_with<LiveProbe, ReadyProbe>(
     local_host_aliases: &HashSet<String>,
+    // Whether the tmux pane probes can produce real evidence. When `false` (no
+    // tmux on this platform, or the deliberately probe-free db-only path) the
+    // local-host branch is skipped and every host resolves by heartbeat recency.
+    tmux_probe_available: bool,
     session_key: Option<&str>,
     raw_status: Option<&str>,
     active_dispatch_id: Option<&str>,
@@ -203,7 +217,9 @@ where
     let has_work_signal = is_active_status(status) || active_dispatch_id.is_some();
     let is_live = if has_work_signal {
         match session_key.and_then(parse_session_key) {
-            Some((host, tmux_name)) if local_host_aliases.contains(&host) => {
+            Some((host, tmux_name))
+                if tmux_probe_available && local_host_aliases.contains(&host) =>
+            {
                 let tmux_live = probe_tmux_live(&tmux_name);
                 let tmux_ready = tmux_live && probe_tmux_ready(&tmux_name);
                 tmux_live && !tmux_ready
@@ -332,6 +348,85 @@ mod tests {
         );
         assert!(!state.is_working);
         assert!(resolver.tmux_live_cache.is_empty());
+    }
+
+    /// Platforms without tmux (Windows) pass `tmux_probe_available = false`: the
+    /// local-host branch must be skipped entirely and liveness decided by
+    /// heartbeat recency. Before this, both pane probes were hard-`false` there,
+    /// so a live local turn resolved to `idle`/`is_working = false` — which made
+    /// `/api/agents/:id/turn` disagree with `sessions.status` and made
+    /// `/turn/stop` answer 409 for a genuinely running turn.
+    #[test]
+    fn local_key_without_tmux_probe_resolves_by_heartbeat() {
+        let aliases = HashSet::from(["localbox".to_string()]);
+        let mut probed_live = false;
+        let mut probed_ready = false;
+        let state = resolve_effective_state_with(
+            &aliases,
+            false,
+            Some("codex/hash/localbox:AgentDesk-codex-chan"),
+            Some("turn_active"),
+            Some("dispatch-1"),
+            Some(&ts(5)),
+            Utc::now(),
+            &mut |_| {
+                probed_live = true;
+                false
+            },
+            &mut |_| {
+                probed_ready = true;
+                false
+            },
+        );
+        assert!(
+            state.is_working,
+            "a local key with a fresh heartbeat must read as working when no pane can be probed"
+        );
+        assert_eq!(state.status, crate::db::session_status::TURN_ACTIVE);
+        assert!(!probed_live && !probed_ready, "no pane probe may be issued");
+    }
+
+    /// The same path must NOT invent liveness: a stale heartbeat still resolves
+    /// idle, so genuinely dead rows keep reading as not-working.
+    #[test]
+    fn local_key_without_tmux_probe_stale_heartbeat_is_idle() {
+        let aliases = HashSet::from(["localbox".to_string()]);
+        let state = resolve_effective_state_with(
+            &aliases,
+            false,
+            Some("codex/hash/localbox:AgentDesk-codex-chan"),
+            Some("turn_active"),
+            Some("dispatch-1"),
+            Some(&ts(900)),
+            Utc::now(),
+            &mut |_| false,
+            &mut |_| false,
+        );
+        assert!(!state.is_working);
+        assert_eq!(state.status, IDLE);
+    }
+
+    /// Where tmux IS available the pane probes stay authoritative for local keys:
+    /// a live pane that is not at the prompt means working, and the heartbeat is
+    /// not consulted.
+    #[test]
+    fn local_key_with_tmux_probe_still_uses_pane_evidence() {
+        let aliases = HashSet::from(["localbox".to_string()]);
+        let state = resolve_effective_state_with(
+            &aliases,
+            true,
+            Some("codex/hash/localbox:AgentDesk-codex-chan"),
+            Some("turn_active"),
+            Some("dispatch-1"),
+            Some(&ts(900)),
+            Utc::now(),
+            &mut |_| true,
+            &mut |_| false,
+        );
+        assert!(
+            state.is_working,
+            "live pane not at the prompt ⇒ working despite a stale heartbeat"
+        );
     }
 
     #[test]

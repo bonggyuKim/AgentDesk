@@ -58,6 +58,8 @@ export interface KanbanCardDetailProps {
   // Editor state (lifted)
   editor: EditorState;
   setEditor: React.Dispatch<React.SetStateAction<EditorState>>;
+  /** Existing topics in the repo, offered as autocomplete for the topic field. */
+  availableTopics?: string[];
 
   // Loading states
   savingCard: boolean;
@@ -118,6 +120,7 @@ export default function KanbanCardDetail({
   dispatches,
   editor,
   setEditor,
+  availableTopics,
   savingCard,
   setSavingCard,
   retryingCard,
@@ -186,6 +189,10 @@ export default function KanbanCardDetail({
         description: editor.description.trim() || null,
         assignee_agent_id: editor.assignee_agent_id || null,
         priority: editor.priority,
+        // PATCH applies `topic = COALESCE($n, topic)`, so null means "leave as-is".
+        // Clearing an existing topic therefore is not expressible here — same
+        // limitation `description` already has.
+        topic: (editor.topic ?? "").trim() || null,
         metadata_json: stringifyCardMetadata(metadata),
       });
     } catch (error) {
@@ -384,6 +391,26 @@ export default function KanbanCardDetail({
                 <option key={priority} value={priority}>{priorityLabel(priority, tr)}</option>
               ))}
             </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs" style={{ color: "var(--th-text-muted)" }}>{tr("주제", "Topic")}</span>
+            <input
+              value={editor.topic ?? ""}
+              onChange={(event) => setEditor((prev) => ({ ...prev, topic: event.target.value }))}
+              list="kanban-topic-options"
+              data-testid="kanban-card-topic"
+              placeholder={tr("예: 전투, 오디오, UI", "e.g. combat, audio, UI")}
+              className="w-full rounded-xl px-3 py-2 text-sm bg-surface-light border"
+              style={inputChrome}
+            />
+            <datalist id="kanban-topic-options">
+              {(availableTopics ?? []).map((topic: string) => (
+                <option key={topic} value={topic} />
+              ))}
+            </datalist>
+            <span className="block text-[11px]" style={{ color: "var(--th-text-muted)" }}>
+              {tr("주제별 스윔레인 그룹에 사용됩니다.", "Used by the topic swimlane grouping.")}
+            </span>
           </label>
           <SurfaceCard className="p-3" style={{ background: "color-mix(in srgb, var(--th-card-bg) 88%, transparent)" }}>
             <div className="text-xs" style={{ color: "var(--th-text-muted)" }}>{tr("GitHub", "GitHub")}</div>

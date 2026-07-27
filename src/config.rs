@@ -116,10 +116,28 @@ pub struct ServerConfig {
     pub port: u16,
     #[serde(default = "default_host")]
     pub host: String,
-    // Issue #2047 Finding 6 — never echo the bearer token via Serialize or Debug.
-    // The struct is reachable through many tracing call sites and JSON dumps, so
-    // the secret is stripped on the wire and replaced with `<redacted>` in Debug.
-    #[serde(default, skip_serializing)]
+    // Issue #2047 Finding 6 — never echo the bearer token via Debug. The struct
+    // is reachable through many tracing call sites, so the secret is replaced
+    // with `<redacted>` by the hand-written Debug impl below.
+    //
+    // `skip_serializing` used to be set here as well, but Serialize is also how
+    // the config is persisted: `save_to_path` and
+    // `services::discord::settings::write` both re-render the whole struct back
+    // to `agentdesk.yaml`. Skipping the field silently DELETED the token from
+    // disk whenever Discord bot settings were saved, after which startup saw a
+    // non-loopback `host` with no token and force-bound to loopback (#3870) —
+    // i.e. remote access broke for no visible reason. Two more signals that the
+    // field is meant to round-trip: `config_contains_file_secrets` below tests
+    // `auth_token.is_some()` to pick the hardened write path, and
+    // `config_live_reload::section_changed` diffs serialized sections, so a
+    // token-only change was invisible to live reload.
+    //
+    // Wire safety is preserved because no route serializes `Config`:
+    // `/api/settings` returns a kv_meta DTO, `/api/settings/config` exposes only
+    // whitelisted keys (this one is not whitelisted), and the Debug redaction
+    // above still covers tracing. Keep it that way — if a config-dumping
+    // endpoint is ever added, redact there rather than reinstating this attr.
+    #[serde(default)]
     pub auth_token: Option<String>,
     /// Issue #3870 — opt-in escape hatch for binding the unauthenticated
     /// control-plane to a non-loopback interface. When `host` is non-loopback
@@ -2798,6 +2816,14 @@ fn audit_config_file_permissions_if_secret_bearing(path: &Path, config: &Config)
     }
 }
 
+/// Re-assert owner-only permissions on a config file that was written outside
+/// `save_to_path`. `services::discord::settings::write` re-renders the whole
+/// config (including `server.auth_token` and bot tokens) through its own atomic
+/// rename, which does not go through the hardened secret-file path.
+pub fn harden_config_file_if_secret_bearing(path: &Path, config: &Config) {
+    audit_config_file_permissions_if_secret_bearing(path, config);
+}
+
 pub fn save_to_path(path: &Path, config: &Config) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -2817,6 +2843,50 @@ pub fn save_to_path(path: &Path, config: &Config) -> Result<()> {
 #[cfg(test)]
 mod secret_bearing_config_file_tests {
     use super::*;
+
+    /// `server.auth_token` must survive a save/load round-trip.
+    ///
+    /// It used to carry `#[serde(skip_serializing)]`, so every code path that
+    /// re-rendered the config (`save_to_path`, and the Discord settings writer)
+    /// silently dropped the token. Startup then saw a non-loopback `host` with no
+    /// token and force-bound to loopback (#3870), breaking remote access with no
+    /// error anywhere. Guard the round-trip so that cannot regress.
+    #[test]
+    fn save_to_path_preserves_server_auth_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agentdesk.yaml");
+        let mut config = Config::default();
+        config.server.host = "0.0.0.0".to_string();
+        config.server.auth_token = Some("round-trip-token".to_string());
+
+        save_to_path(&path, &config).unwrap();
+
+        let rendered = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            rendered.contains("round-trip-token"),
+            "auth_token must be written to the config file, got:\n{rendered}"
+        );
+
+        let reloaded = load_from_path(&path).unwrap();
+        assert_eq!(
+            reloaded.server.auth_token.as_deref(),
+            Some("round-trip-token"),
+            "auth_token must survive the reload"
+        );
+    }
+
+    /// The token is still kept out of `Debug`, which is what #2047 Finding 6
+    /// actually needed — tracing call sites must not echo the secret.
+    #[test]
+    fn debug_still_redacts_server_auth_token() {
+        let mut config = ServerConfig::default();
+        config.auth_token = Some("must-not-appear".to_string());
+
+        let rendered = format!("{config:?}");
+
+        assert!(!rendered.contains("must-not-appear"), "got: {rendered}");
+        assert!(rendered.contains("redacted"), "got: {rendered}");
+    }
 
     #[test]
     fn load_from_path_rejects_invalid_escalation_schedule_timezone() {

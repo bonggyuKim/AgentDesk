@@ -833,7 +833,15 @@ pub fn read_output_file_until_result_with_harvest(
             let _ = offset_sender.send(StreamMessage::OutputOffset { offset });
         },
         move |line, state| process_stream_line(line, &line_sender, state),
-        |state| state.final_result.is_some(),
+        // A wrapper `result` frame carrying `is_error: true` records
+        // `stdout_error` and never sets `final_result`, so keying completion on
+        // `final_result` alone left the reader polling a provider that had
+        // already failed terminally: the Discord turn hung with an empty
+        // response until the inflight GC swept it (observed with the codex
+        // `refresh token was revoked` unauthorized failure). A recorded stdout
+        // error is terminal; `poll_output_file_until_result` flushes it as
+        // `StreamMessage::Error` before returning `Completed`.
+        |state| state.final_result.is_some() || state.stdout_error.is_some(),
         move |state| {
             synthetic_sender
                 .send(StreamMessage::Done {
@@ -927,6 +935,70 @@ mod stream_tail_guard_tests {
         assert!(messages.iter().any(
             |message| matches!(message, StreamMessage::Done { result, .. } if result == "done")
         ));
+    }
+
+    /// A terminal `result` frame with `is_error: true` must end the read AND
+    /// reach the consumer as `StreamMessage::Error`. Regression guard for the
+    /// codex `refresh token was revoked` hang: the error was recorded on
+    /// `StreamLineState::stdout_error` but never forwarded, and completion was
+    /// keyed on `final_result` alone, so the reader kept polling an
+    /// already-failed provider and the Discord turn hung with an empty response
+    /// until the inflight GC swept it.
+    #[test]
+    fn terminal_error_result_frame_completes_and_forwards_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let output_path = dir.path().join("error.jsonl");
+        let init_line = concat!(
+            r#"{"runtime":"app-server","session_id":"sess-err","subtype":"init","type":"system"}"#,
+            "\n"
+        );
+        let error_line = concat!(
+            r#"{"errors":["Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again."],"is_error":true,"subtype":"error_during_execution","type":"result"}"#,
+            "\n"
+        );
+        // The wrapper keeps writing after the failure and the session process
+        // stays alive, so nothing else would ever terminate the read.
+        let trailing_line = concat!(
+            r#"{"provider":"codex","ts":"2026-07-25T13:43:51.057241+00:00","type":"ready_for_input"}"#,
+            "\n"
+        );
+        std::fs::write(
+            &output_path,
+            format!("{init_line}{error_line}{trailing_line}"),
+        )
+        .unwrap();
+
+        let (sender, receiver) = mpsc::channel();
+        let result = read_output_file_until_result(
+            &output_path.to_string_lossy(),
+            0,
+            sender,
+            None,
+            SessionProbe::process(|| true),
+        )
+        .unwrap();
+
+        assert_eq!(
+            result,
+            ReadOutputResult::Completed {
+                offset: (init_line.len() + error_line.len()) as u64
+            },
+            "the error frame is the terminal signal; the read must stop there"
+        );
+        let messages = receiver.try_iter().collect::<Vec<_>>();
+        assert!(
+            messages.iter().any(|message| matches!(
+                message,
+                StreamMessage::Error { message, .. } if message.contains("refresh token was revoked")
+            )),
+            "the provider error must reach the consumer: {messages:?}"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| matches!(message, StreamMessage::Done { .. })),
+            "a failed turn must not also report a Done: {messages:?}"
+        );
     }
 
     /// #3281 forensics pinned as code: the 2026-06-10 incident transcript shape

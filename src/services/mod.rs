@@ -15,8 +15,8 @@ pub(crate) mod claude_gateway_proxy;
 pub mod claude_tui;
 pub mod cluster;
 pub mod codex;
+pub(crate) mod codex_app_server;
 pub mod codex_remote_policy;
-#[cfg(unix)]
 pub mod codex_tmux_wrapper;
 pub mod codex_tui;
 pub mod cswap;
@@ -98,7 +98,6 @@ pub(crate) mod provider_output_guard;
 pub mod provider_runtime;
 pub mod queue;
 pub mod qwen;
-#[cfg(unix)]
 pub mod qwen_tmux_wrapper;
 // #3034: 2 residual dead-code items; scoped here so the lint stays
 // live on clean sibling modules. Remove during remote_stub dead-code cleanup.
@@ -126,7 +125,6 @@ pub mod slo;
 pub mod termination_audit;
 pub mod tmux_common;
 pub mod tmux_diagnostics;
-#[cfg(unix)]
 pub mod tmux_wrapper;
 pub mod tool_output_guard;
 // #3034: 4 residual dead-code items; scoped here so the lint stays

@@ -512,8 +512,11 @@ where
         Some(local_instance_id),
         &[],
     );
-    if identity.host != local_hostname || routing["is_local"].as_bool() != Some(true) {
-        let reason = if identity.host != local_hostname {
+    // A key with no host segment carries no ownership claim (failed hostname
+    // lookup on the writer), so it is treated as local instead of a mismatch.
+    let host_mismatch = !identity.host_is_unknown() && identity.host != local_hostname;
+    if host_mismatch || routing["is_local"].as_bool() != Some(true) {
+        let reason = if host_mismatch {
             "session_key_host_mismatch"
         } else {
             routing["reason"]

@@ -1046,15 +1046,53 @@ pub async fn stop_agent_turn(
         }
     };
 
-    let Some(session) = session.filter(|candidate| candidate.is_working) else {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": "no active turn found for agent",
-                "agent_id": id,
-                "status": "idle",
-            })),
-        );
+    let session = match session {
+        Some(session) if session.is_working => session,
+        // Zombie reconciliation: liveness resolution demotes a raw-active row to
+        // idle once its evidence is gone (dead pane / stale heartbeat), which used
+        // to make this endpoint answer 409 forever while `/api/sessions` kept
+        // reporting the same row as `turn_active` — the row was unreachable
+        // through any supported API and only hand-editing the table cleared it.
+        // There is no live turn to interrupt here, so skip the lifecycle stop and
+        // just retire the stored row.
+        Some(session)
+            if !session.session_key.trim().is_empty()
+                && session
+                    .raw_status
+                    .as_deref()
+                    .is_some_and(|status| crate::db::session_status::is_active_status(status)) =>
+        {
+            let session_key = session.session_key.clone();
+            mark_session_disconnected_pg(pool, &session_key).await;
+            tracing::warn!(
+                agent_id = %id,
+                session_key = %session_key,
+                raw_status = session.raw_status.as_deref(),
+                last_heartbeat = session.last_heartbeat.as_deref(),
+                "turn/stop reconciled a stale active session row with no live turn"
+            );
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "agent_id": id,
+                    "session_key": session_key,
+                    "tmux_session": extract_tmux_name(&session_key),
+                    "status": "reconciled",
+                    "detail": "no live turn; stale active session row marked disconnected",
+                })),
+            );
+        }
+        _ => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "no active turn found for agent",
+                    "agent_id": id,
+                    "status": "idle",
+                })),
+            );
+        }
     };
 
     if session.session_key.trim().is_empty() {

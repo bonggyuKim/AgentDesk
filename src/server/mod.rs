@@ -494,6 +494,7 @@ pub(crate) async fn run(
     }
     let addr = format!("{}:{}", bind_host, config.server.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
+    harden_listener_handle_inheritance(&listener);
     tracing::info!("HTTP server listening on {addr}");
     routes::audit_explicit_auth_routes_on_boot(&config);
     axum::serve(
@@ -503,6 +504,60 @@ pub(crate) async fn run(
     .await?;
     Ok(())
 }
+
+/// Stop child processes from inheriting the HTTP listening socket.
+///
+/// Incident 2026-07-26: dcserver exited, yet `127.0.0.1:8791` stayed in
+/// LISTENING attributed to the dead PID and only freed once the last surviving
+/// `tmux-wrapper` child was killed — so a child was holding a duplicate of this
+/// socket. Two consequences, both observed: a replacement dcserver cannot bind
+/// the port, and `/api/health` *times out* rather than refusing, so the box
+/// reads as "hung" instead of "down". The keep-alive launcher then wedges
+/// instead of recovering.
+///
+/// std/tokio already request a non-inheritable socket, so clearing the flag is
+/// belt-and-braces rather than a proven root-cause fix. The value here is as
+/// much diagnostic as corrective: `was_inheritable=` records what the flag
+/// actually held on entry, which is the measurement that confirms or refutes
+/// the inheritance theory on the next restart. If it logs `false` while the
+/// port still leaks, the duplicate comes from somewhere else (an explicit
+/// `DuplicateHandle`, or a socket this function never sees) and the search
+/// moves on with one hypothesis eliminated instead of zero.
+#[cfg(windows)]
+fn harden_listener_handle_inheritance(listener: &tokio::net::TcpListener) {
+    use std::os::windows::io::AsRawSocket;
+
+    type Handle = *mut std::ffi::c_void;
+    type Dword = u32;
+    type Bool = i32;
+
+    const HANDLE_FLAG_INHERIT: Dword = 0x0000_0001;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetHandleInformation(object: Handle, flags: *mut Dword) -> Bool;
+        fn SetHandleInformation(object: Handle, mask: Dword, flags: Dword) -> Bool;
+    }
+
+    let handle = listener.as_raw_socket() as usize as Handle;
+    let mut flags: Dword = 0;
+    // SAFETY: `handle` is the live listening socket owned by `listener`, which
+    // outlives this call, and `flags` is a valid out-pointer for one Dword.
+    let readable = unsafe { GetHandleInformation(handle, &mut flags) } != 0;
+    let was_inheritable = readable && (flags & HANDLE_FLAG_INHERIT) != 0;
+    // SAFETY: as above — clearing a single flag on a handle we own.
+    let cleared = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } != 0;
+
+    tracing::info!(
+        target: "server",
+        "[listener] handle-inheritance readable={readable} was_inheritable={was_inheritable} cleared={cleared}"
+    );
+}
+
+/// No-op: Rust sets `FD_CLOEXEC` on sockets it creates, so a `fork`+`exec` child
+/// never inherits the listener in the first place.
+#[cfg(not(windows))]
+fn harden_listener_handle_inheritance(_listener: &tokio::net::TcpListener) {}
 
 /// Background task that fires tiered OnTick hooks at different intervals (#127).
 ///

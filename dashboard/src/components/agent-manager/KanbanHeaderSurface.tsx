@@ -53,6 +53,8 @@ export default function KanbanHeaderSurface({ ctx }: KanbanHeaderSurfaceProps) {
     selectedRepoSource,
     setAdvancedFiltersOpen,
     setAgentFilter,
+    swimlaneAxis,
+    setSwimlaneAxis,
     setCardTypeFilter,
     setDeferredDodPopup,
     setDeptFilter,
@@ -274,6 +276,29 @@ export default function KanbanHeaderSurface({ ctx }: KanbanHeaderSurfaceProps) {
                   style={SURFACE_PANEL_STYLE}
                   onMouseDown={(event) => event.stopPropagation()}
                 >
+                  <label className="block space-y-1">
+                    <span className="text-[11px] uppercase tracking-[0.18em]" style={{ color: "var(--th-text-muted)" }}>
+                      {tr("그룹화 (스윔레인)", "Group by (swimlanes)")}
+                    </span>
+                    <select
+                      value={swimlaneAxis ?? "none"}
+                      onChange={(event) => setSwimlaneAxis(event.target.value)}
+                      data-testid="kanban-swimlane-axis"
+                      className="w-full rounded-xl border px-3 py-2 text-sm"
+                      style={{ ...SURFACE_FIELD_STYLE, color: "var(--th-text-primary)" }}
+                    >
+                      <option value="none">{tr("그룹 없음", "No grouping")}</option>
+                      <option value="assignee">{tr("담당자별", "By assignee")}</option>
+                      <option value="department">{tr("부서별", "By department")}</option>
+                      <option value="topic">{tr("주제별", "By topic")}</option>
+                    </select>
+                    <span className="block text-[11px]" style={{ color: "var(--th-text-muted)" }}>
+                      {tr(
+                        "필터와 달리 모든 그룹을 가로줄로 동시에 표시합니다.",
+                        "Unlike filters, every group stays visible as its own row.",
+                      )}
+                    </span>
+                  </label>
                   <label className="block space-y-1">
                     <span className="text-[11px] uppercase tracking-[0.18em]" style={{ color: "var(--th-text-muted)" }}>
                       {tr("부서", "Department")}

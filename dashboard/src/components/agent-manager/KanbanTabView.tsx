@@ -12,6 +12,7 @@ interface KanbanTabViewProps {
 
 export default function KanbanTabView({ ctx }: KanbanTabViewProps) {
   const {
+    availableTopics,
     activeFilterCount, actionError, advancedFilterDirty, advancedFiltersOpen, advancedFiltersRef, agentFilter, agentPipelineStages, agents, assignAssigneeId, assignBeforeReady, assignIssue, assigningIssue, auditLog, availableRepos, backlogIssues, boardColumns, bulkBusy, cancelBusy, cancelConfirm, cardTypeFilter, cards, cardsById, cardsByStatus, clearCardReviews, closingIssueNumber, compactBoard, deferredDodCount, departments, deptFilter, dispatches, editor, executeBulkCancel, filteredCards, focusMobileColumn, focusedMobileSummary, getAgentLabel, getAgentProvider, ghComments, handleAddRepo, handleAssignIssue, handleBacklogIssueOpen, handleBulkAction, handleCardOpen, handleCloseIssue, handleDirectAssignIssue, handleOpenAssignModal, handleRemoveRepo, handleUpdateCardStatus, headerOpen, initialLoading, invalidateCardActivity, loadingIssues, locale, mobileColumnStatus, mobileColumnSummaries, onDeleteCard, onPatchDeferDod, onRedispatchCard, onRetryCard, onUpdateCard, openCount, pipelineHookEntries, pipelineHookNames, readyCount, recentDoneCards, recentDoneOpen, recentDonePage, repoAgentEntries, repoBusy, repoCards, repoInput, repoSources, resetAdvancedFilters, resolveAgentFromLabels, reviewData, reviewDecisions, reviewQueueCount, scopeOpen, search, selectedAgentId, selectedAgentScopeLabel, selectedBacklogIssue, selectedCard, selectedRepo, selectedRepoLabel, selectedRepoSource, setActionError, setAdvancedFiltersOpen, setAgentFilter, setAssignAssigneeId, setAssignBeforeReady, setAssignIssue, setCancelConfirm, setCardTypeFilter, setDeferredDodPopup, setDeptFilter, setEditor, setHeaderOpen, setRecentDoneOpen, setRecentDonePage, setRedispatchReason, setRepoInput, setRetryAssigneeId, setRetryingCard, setReviewDecisions, setReviewData, setScopeOpen, setSearch, setSelectedAgentId, setSelectedBacklogIssue, setSelectedCardId, setSelectedRepo, setSettingsOpen, setShowClosed, setSignalStatusFilter, setStalledPopup, setStalledSelected, setTimelineFilter, setVerifyingDeferredDodIds, settingsOpen, showClosed, signalFilterLabel, signalStatusFilter, stalledCards, stalledPopup, stalledSelected, SURFACE_CHIP_STYLE, SURFACE_FIELD_STYLE, SURFACE_GHOST_BUTTON_STYLE, SURFACE_MODAL_CARD_STYLE, SURFACE_PANEL_STYLE, timelineFilter, totalVisible, tr, updateRepoDefaultAgent, verifyingDeferredDodIds, visibleColumns, redispatching, redispatchReason, retryAssigneeId, retryingCard, savingCard, setRedispatching, setSavingCard,
   } = ctx;
 
@@ -160,6 +161,7 @@ export default function KanbanTabView({ ctx }: KanbanTabViewProps) {
             dispatches={dispatches}
             editor={editor}
             setEditor={setEditor}
+            availableTopics={availableTopics}
             savingCard={savingCard}
             setSavingCard={setSavingCard}
             retryingCard={retryingCard}

@@ -1,3 +1,5 @@
+import { withAuthHeaders } from "./authToken";
+
 const BASE = "";
 const REQUEST_TIMEOUT_MS = 15_000;
 export const TOKEN_ANALYTICS_TIMEOUT_MS = 60_000;
@@ -187,10 +189,10 @@ export async function request<T>(
           credentials: "include",
           ...fetchOpts,
           signal,
-          headers: {
+          headers: withAuthHeaders({
             "Content-Type": "application/json",
             ...fetchOpts.headers,
-          },
+          }),
         });
         clearTimeout(timer);
         cleanup();

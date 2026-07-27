@@ -1947,6 +1947,13 @@ where
                     }
 
                     if has_final(state) {
+                        // A terminal provider ERROR frame is a completion signal
+                        // too, but `process_line` only records it on `state` — it
+                        // is never forwarded to the consumer. Flush it here so the
+                        // turn observes a terminal `StreamMessage::Error` instead
+                        // of a bodyless `Completed`. No-op when no error is
+                        // pending, so the ordinary Done path is unchanged.
+                        emit_deferred_error(state);
                         return Ok(ReadOutputResult::Completed {
                             offset: committed_offset,
                         });

@@ -642,7 +642,11 @@ fn qwen_read_output_file_until_result_tracked(
             observe_qwen_user_prompt_line(line, tmux_session_name.as_deref());
             process_stream_line(line, &line_sender, state)
         },
-        |state| state.final_result.is_some(),
+        // Terminal error frames set `stdout_error`, not `final_result`; without
+        // this the reader keeps polling an already-failed provider and the turn
+        // hangs with no relayed body. See the same gate in
+        // `session_backend::read_output_file_until_result_with_harvest`.
+        |state| state.final_result.is_some() || state.stdout_error.is_some(),
         move |state| {
             synthetic_sender
                 .send(StreamMessage::Done {

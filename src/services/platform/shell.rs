@@ -37,13 +37,111 @@ pub fn shell_command_builder(cmd: &str) -> Command {
 
 /// Get the short hostname of the current machine.
 ///
-/// Equivalent to `hostname -s` on Unix. Falls back to "localhost" on failure.
+/// Resolved once per process and cached: this is called from session-key
+/// construction, node registry bootstrap and metrics, so spawning `hostname`
+/// on every call is pure overhead.
+///
+/// Platform note: Windows `hostname.exe` rejects `-s` (it prints usage to
+/// stderr and leaves stdout empty), so the old unconditional `hostname -s`
+/// resolved to an empty string there. An empty host silently corrupts every
+/// `<provider>/<token>/<host>:<tmux>` session key built from it, which in turn
+/// makes the session-key parser reject the key and leaves sessions unkillable.
+/// `COMPUTERNAME` is therefore the primary source on Windows, and any empty or
+/// non-zero-exit lookup falls back to "localhost" instead of an empty name.
 pub fn hostname_short() -> String {
-    Command::new("hostname")
-        .arg("-s")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| "localhost".to_string())
+    static CACHED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHED.get_or_init(resolve_hostname_short).clone()
+}
+
+fn resolve_hostname_short() -> String {
+    #[cfg(windows)]
+    let sources: [(&str, Option<String>); 3] = [
+        ("env:COMPUTERNAME", hostname_from_env("COMPUTERNAME")),
+        ("cmd:hostname", hostname_from_command(&[])),
+        ("env:HOSTNAME", hostname_from_env("HOSTNAME")),
+    ];
+    #[cfg(not(windows))]
+    let sources: [(&str, Option<String>); 3] = [
+        ("cmd:hostname -s", hostname_from_command(&["-s"])),
+        ("cmd:hostname", hostname_from_command(&[])),
+        ("env:HOSTNAME", hostname_from_env("HOSTNAME")),
+    ];
+
+    for (source, value) in sources {
+        if let Some(name) = value {
+            tracing::info!(
+                target: "platform",
+                "[hostname] resolved short_hostname={name} source={source}"
+            );
+            return name;
+        }
+    }
+
+    tracing::warn!(
+        target: "platform",
+        "[hostname] short-hostname lookup failed on every source; falling back to localhost"
+    );
+    "localhost".to_string()
+}
+
+/// Run `hostname [args]` and return its short name, or `None` when the process
+/// fails to spawn, exits non-zero, or writes nothing usable to stdout.
+fn hostname_from_command(args: &[&str]) -> Option<String> {
+    let output = Command::new("hostname").args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    normalize_hostname(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn hostname_from_env(key: &str) -> Option<String> {
+    normalize_hostname(&std::env::var(key).ok()?)
+}
+
+/// Trim surrounding whitespace, keep only the first line, and drop any DNS
+/// suffix so callers always get a short name. Empty results become `None`.
+fn normalize_hostname(raw: &str) -> Option<String> {
+    let short = raw
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim();
+    (!short.is_empty()).then(|| short.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hostname_short, normalize_hostname};
+
+    #[test]
+    fn normalize_hostname_strips_dns_suffix_and_trailing_newline() {
+        assert_eq!(
+            normalize_hostname("mac-mini.local\n").as_deref(),
+            Some("mac-mini")
+        );
+        assert_eq!(
+            normalize_hostname("  DESKTOP-E0NLE98  ").as_deref(),
+            Some("DESKTOP-E0NLE98")
+        );
+    }
+
+    #[test]
+    fn normalize_hostname_rejects_empty_output() {
+        // Windows `hostname -s` writes its usage text to stderr and leaves
+        // stdout empty; that must not become an empty host segment.
+        assert_eq!(normalize_hostname(""), None);
+        assert_eq!(normalize_hostname("   \n"), None);
+    }
+
+    #[test]
+    fn hostname_short_is_never_empty() {
+        let name = hostname_short();
+        assert!(!name.trim().is_empty());
+        assert!(!name.contains(':'));
+        assert!(!name.contains('/'));
+    }
 }

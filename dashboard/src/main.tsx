@@ -12,8 +12,13 @@ import {
   readStoredThemePreference,
   resolveThemePreference,
 } from "./app/themePreferences";
+import { consumeTokenFromLocation } from "./api/authToken";
 import "./styles/main.css";
 import "./styles/main.components.css";
+
+// Must run before the first request is issued: adopts `#token=...` handed out
+// for remote (e.g. phone) access, persists it, and strips it from the URL.
+consumeTokenFromLocation();
 
 const prefersDarkScheme = window.matchMedia("(prefers-color-scheme: dark)").matches;
 const initialThemePreference = readStoredThemePreference(window.localStorage, "dark");

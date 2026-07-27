@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { WSEvent } from "../types";
+import { withAuthQuery } from "../api/authToken";
 
 type RawDashboardSocketEvent = Partial<WSEvent> & {
   type?: unknown;
@@ -85,7 +86,9 @@ export function useDashboardSocket(onEvent: (event: WSEvent) => void) {
         since && since.length > 0
           ? `${proto}//${location.host}/ws?since=${encodeURIComponent(since)}`
           : `${proto}//${location.host}/ws`;
-      const ws = new WebSocket(url);
+      // `/ws` takes the bearer token as a query parameter — WebSocket has no
+      // header API in browsers (see ws_handler in src/server/ws.rs).
+      const ws = new WebSocket(withAuthQuery(url));
       wsRef.current = ws;
 
       ws.onopen = () => {

@@ -184,6 +184,8 @@ export interface KanbanCard {
   metadata_json: string | null;
   pipeline_stage_id: string | null;
   review_status: string | null;
+  /** Swimlane grouping axis — feature area / epic / milestone (migration 0098). */
+  topic?: string | null;
   created_at: string;
   updated_at: string;
   started_at: string | null;

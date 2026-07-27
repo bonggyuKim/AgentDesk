@@ -42,7 +42,8 @@ pub struct SessionIdentity {
     pub provider_from_key: Option<String>,
     /// Present for namespaced keys only.
     pub token_hash: Option<String>,
-    /// Hostname prefix before the `:` separator.
+    /// Hostname prefix before the `:` separator. Empty when the key was built
+    /// with a failed hostname lookup — see [`SessionIdentity::host_is_unknown`].
     pub host: String,
     /// The tmux session name suffix (everything after the final `:`).
     pub tmux_name: String,
@@ -55,7 +56,15 @@ impl SessionIdentity {
     /// (`provider/token_hash/host:tmux`) session key.
     ///
     /// Returns `None` when the input is missing the mandatory `:` separator or
-    /// when either side of the separator is empty.
+    /// when the tmux tail is empty.
+    ///
+    /// An empty host segment (`provider/token/:tmux` or `:tmux`) is accepted
+    /// and surfaces as an empty [`Self::host`]. Such keys were written by nodes
+    /// whose hostname lookup returned nothing (Windows `hostname -s`, fixed in
+    /// `platform::hostname_short`); rejecting them here made every persisted
+    /// row from that era permanently unkillable, since `force-kill` and
+    /// `kill-tmux` both resolve their tmux target through this parser. The tmux
+    /// tail — the only part those endpoints need — is unambiguous either way.
     pub fn parse(session_key: &str) -> Option<Self> {
         let trimmed = session_key.trim();
         if trimmed.is_empty() {
@@ -78,7 +87,7 @@ impl SessionIdentity {
         let prefix_parts: Vec<&str> = prefix.splitn(3, '/').collect();
         let (host, provider_from_key, token_hash, namespaced) = match prefix_parts.as_slice() {
             [provider, token, host_part] if ProviderKind::from_str(provider).is_some() => {
-                if provider.is_empty() || token.is_empty() || host_part.trim().is_empty() {
+                if provider.is_empty() || token.is_empty() {
                     return None;
                 }
                 (
@@ -102,7 +111,14 @@ impl SessionIdentity {
         };
 
         if host.is_empty() {
-            return None;
+            // Debug, not warn: parse() runs on every queue/dispatch tick, so a
+            // damaged key would otherwise flood the log once per poll. The
+            // one-shot resolution line in `platform::hostname_short` is the
+            // signal QA should watch for the generation-side defect.
+            tracing::debug!(
+                target: "session_identity",
+                "[session-key] empty host segment accepted key={session_key} tmux={tmux_name}"
+            );
         }
 
         Some(Self {
@@ -127,6 +143,15 @@ impl SessionIdentity {
     #[allow(dead_code)] // #3034: legacy-form compat accessor, see note above.
     pub fn legacy_key(&self) -> String {
         format!("{}:{}", self.host, self.tmux_name)
+    }
+
+    /// True when the key carries no host claim at all.
+    ///
+    /// Such a key must be treated as local rather than remote — the same rule
+    /// `session_control::session_key_is_remote_owned` already applies — because
+    /// an empty segment is a failed hostname lookup, not another node.
+    pub fn host_is_unknown(&self) -> bool {
+        self.host.trim().is_empty()
     }
 }
 
@@ -177,6 +202,54 @@ mod tests {
     }
 
     #[test]
+    fn parses_namespaced_key_with_empty_host_segment() {
+        // Regression: keys written while `hostname -s` returned nothing on
+        // Windows. force-kill/kill-tmux must still resolve the tmux target.
+        let key = "codex/discord_5c1179235593c2aa/:AgentDesk-codex-game-analyst";
+        let identity = SessionIdentity::parse(key).unwrap();
+
+        assert!(identity.namespaced);
+        assert!(identity.host_is_unknown());
+        assert_eq!(identity.provider_from_key.as_deref(), Some("codex"));
+        assert_eq!(
+            identity.token_hash.as_deref(),
+            Some("discord_5c1179235593c2aa")
+        );
+        assert_eq!(identity.tmux_name, "AgentDesk-codex-game-analyst");
+        assert_eq!(
+            tmux_name_from_session_key(key).as_deref(),
+            Some("AgentDesk-codex-game-analyst")
+        );
+    }
+
+    #[test]
+    fn parses_legacy_key_with_empty_host_segment() {
+        let identity = SessionIdentity::parse(":AgentDesk-claude-news-agent").unwrap();
+
+        assert!(!identity.namespaced);
+        assert!(identity.host_is_unknown());
+        assert_eq!(identity.tmux_name, "AgentDesk-claude-news-agent");
+    }
+
+    #[test]
+    fn healthy_key_reports_known_host() {
+        assert!(
+            !SessionIdentity::parse("claude/hash123/mac-mini:AgentDesk-claude-adk-cc")
+                .unwrap()
+                .host_is_unknown()
+        );
+    }
+
+    #[test]
+    fn rejects_keys_without_a_tmux_tail() {
+        // Empty host is tolerated; an empty tmux tail still is not.
+        assert_eq!(SessionIdentity::parse("codex/hash123/host:"), None);
+        assert_eq!(SessionIdentity::parse(":"), None);
+        assert_eq!(SessionIdentity::parse("missing-separator"), None);
+        assert_eq!(SessionIdentity::parse("codex//:AgentDesk-x"), None);
+    }
+
+    #[test]
     fn legacy_parser_preserves_last_colon_tail_and_host_aliases() {
         let multi_colon = SessionIdentity::parse(
             "claude:1473922824350601297:agentdesk-claude-channel-1473922824350601297",
@@ -206,9 +279,9 @@ mod tests {
     fn rejects_missing_or_empty_parts() {
         assert!(SessionIdentity::parse("").is_none());
         assert!(SessionIdentity::parse("mac-mini").is_none());
-        assert!(SessionIdentity::parse(":AgentDesk-codex-adk-cdx").is_none());
         assert!(SessionIdentity::parse("mac-mini: ").is_none());
         assert!(SessionIdentity::parse("codex//mac-mini:AgentDesk-codex-adk-cdx").is_none());
-        assert!(SessionIdentity::parse("codex/hash123/:AgentDesk-codex-adk-cdx").is_none());
+        // An empty host segment is no longer rejected — see
+        // `parses_namespaced_key_with_empty_host_segment` for the contract.
     }
 }

@@ -479,6 +479,8 @@ export interface EditorState {
   blocked_reason: string;
   review_notes: string;
   review_checklist: KanbanReviewChecklistItem[];
+  /** Swimlane grouping axis (migration 0098). Empty means uncategorised. */
+  topic: string;
 }
 
 export const EMPTY_EDITOR: EditorState = {
@@ -490,6 +492,7 @@ export const EMPTY_EDITOR: EditorState = {
   blocked_reason: "",
   review_notes: "",
   review_checklist: [],
+  topic: "",
 };
 
 export function coerceEditor(card: KanbanCard | null): EditorState {
@@ -508,6 +511,7 @@ export function coerceEditor(card: KanbanCard | null): EditorState {
     blocked_reason: card.blocked_reason ?? "",
     review_notes: card.review_notes ?? "",
     review_checklist: checklist,
+    topic: card.topic ?? "",
   };
 }
 

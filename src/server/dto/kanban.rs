@@ -14,6 +14,12 @@ pub struct CreateCardBody {
     pub repo_id: Option<String>,
     pub priority: Option<String>,
     pub github_issue_url: Option<String>,
+    /// 수동 생성 카드의 본문. 이슈 연동 카드(`upsert_issue_card_pg`)는 이미
+    /// description을 받는데 이 경로만 빠져 있어 조용히 버려지고 있었다.
+    pub description: Option<String>,
+    /// 스윔레인 그룹 축(기능 영역·에픽·마일스톤). 담당자와 독립적인 분류가
+    /// 필요해 0098에서 추가했다. None이면 미분류 레인으로 모인다.
+    pub topic: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +38,7 @@ pub struct UpdateCardBody {
     pub metadata_json: Option<String>,
     pub review_status: Option<String>,
     pub review_notes: Option<String>,
+    pub topic: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

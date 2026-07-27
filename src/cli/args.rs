@@ -237,8 +237,7 @@ pub(crate) enum Commands {
         #[arg(long)]
         close_issue: bool,
     },
-    /// tmux + Claude CLI integration wrapper (Unix only)
-    #[cfg(unix)]
+    /// Claude CLI integration wrapper (tmux fifo-mode on Unix; pipe-mode ProcessBackend on all platforms incl. Windows)
     TmuxWrapper {
         /// Path to the output capture file
         #[arg(long)]
@@ -259,8 +258,7 @@ pub(crate) enum Commands {
         #[arg(last = true)]
         claude_cmd: Vec<String>,
     },
-    /// tmux + Codex CLI integration wrapper (Unix only)
-    #[cfg(unix)]
+    /// Codex CLI integration wrapper (tmux fifo-mode on Unix; pipe-mode ProcessBackend on all platforms incl. Windows)
     CodexTmuxWrapper {
         /// Path to the output capture file
         #[arg(long)]
@@ -305,8 +303,7 @@ pub(crate) enum Commands {
         #[arg(long)]
         compact_token_limit: Option<u64>,
     },
-    /// tmux + Qwen CLI integration wrapper (Unix only)
-    #[cfg(unix)]
+    /// Qwen CLI integration wrapper (tmux fifo-mode on Unix; pipe-mode ProcessBackend on all platforms incl. Windows)
     QwenTmuxWrapper {
         /// Path to the output capture file
         #[arg(long)]
@@ -911,21 +908,18 @@ pub(crate) enum ReportProvider {
 }
 
 #[derive(Clone, ValueEnum)]
-#[cfg(unix)]
 pub(crate) enum InputModeArg {
     Fifo,
     Pipe,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-#[cfg(unix)]
 pub(crate) enum FastModeStateArg {
     Enabled,
     Disabled,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-#[cfg(unix)]
 pub(crate) enum FeatureStateArg {
     Enabled,
     Disabled,
@@ -1010,11 +1004,8 @@ mod tests {
             "discord",
             "card",
             "cherry-merge",
-            #[cfg(unix)]
             "tmux-wrapper",
-            #[cfg(unix)]
             "codex-tmux-wrapper",
-            #[cfg(unix)]
             "qwen-tmux-wrapper",
             "claude-hook-relay",
             "codex-hook-relay",

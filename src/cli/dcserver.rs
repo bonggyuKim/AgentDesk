@@ -1085,6 +1085,180 @@ fn raise_fd_soft_limit(desired: u64) {
 #[cfg(not(unix))]
 fn raise_fd_soft_limit(_desired: u64) {}
 
+/// Tie every descendant process to this dcserver's lifetime.
+///
+/// Incident 2026-07-26, recurred 2026-07-27: dcserver died while its
+/// `tmux-wrapper` / `codex-tmux-wrapper` children kept running. Rust's
+/// `Command` spawns with `bInheritHandles=TRUE` on Windows, and the sockets it
+/// hands over really are inheritable — measured, not assumed: the
+/// `[listener] handle-inheritance` line logs `was_inheritable=true` on every
+/// boot. So each orphan holds duplicates of the parent's sockets, and two of
+/// them are load-bearing:
+///
+/// * The loopback HTTP listener. The port stays in LISTENING attributed to the
+///   dead PID, and because `127.0.0.1:<port>` is a more specific bind than the
+///   replacement's `0.0.0.0:<port>`, loopback traffic is routed to a socket
+///   with nobody accepting — probes hang instead of being refused, which is why
+///   `startup_doctor http bind not observed within 30s` fires while the same
+///   boot logs `HTTP server listening` a line earlier.
+/// * The PostgreSQL client connections. Their server-side sessions never close,
+///   so the advisory locks behind the Discord gateway singleton lease are never
+///   released. Every replacement logs `GATEWAY-LEASE: … singleton lease held
+///   elsewhere`, launches neither bot, runs out of work and exits ~46s in. The
+///   keep-alive launcher restarts it, and the loop never converges — 2026-07-27
+///   spun this way from ~10:25 until the orphans were killed by hand at 13:23,
+///   at which point the very next boot acquired both leases within a second.
+///
+/// Clearing `HANDLE_FLAG_INHERIT` per socket cannot fix this: it only ever
+/// covers the socket it is called on, and `harden_listener_handle_inheritance`
+/// covers the HTTP listener and nothing else — not the Postgres pool, which is
+/// the half that wedges the gateway lease. A job object fixes the whole class
+/// from one call site. A process created by a process in a job joins that job
+/// automatically, and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` tears the job down
+/// when its last handle closes — which is exactly what dcserver exiting does,
+/// however it exits, including a hard kill. No orphan survives to hold anything
+/// open.
+///
+/// Best-effort by design: a failure here leaves the previous (leaky) behaviour
+/// rather than refusing to boot, so it is logged and stepped over.
+#[cfg(windows)]
+fn confine_descendants_to_process_lifetime() {
+    type Handle = *mut std::ffi::c_void;
+    type Dword = u32;
+    type Bool = i32;
+
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: Dword = 0x0000_2000;
+    /// `JobObjectExtendedLimitInformation` in the `JOBOBJECTINFOCLASS` enum.
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: Dword,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: Dword,
+        affinity: usize,
+        priority_class: Dword,
+        scheduling_class: Dword,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimitInformation {
+        basic_limit_information: BasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *mut std::ffi::c_void, name: *const u16) -> Handle;
+        fn SetInformationJobObject(
+            job: Handle,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            len: Dword,
+        ) -> Bool;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> Bool;
+        fn GetCurrentProcess() -> Handle;
+        fn CloseHandle(object: Handle) -> Bool;
+        fn GetLastError() -> Dword;
+    }
+
+    // SAFETY: null `attributes` and null `name` are the documented spelling for
+    // "default security descriptor, unnamed job".
+    let job = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+    if job.is_null() {
+        // SAFETY: no preconditions; reads this thread's last-error slot.
+        let code = unsafe { GetLastError() };
+        tracing::warn!(
+            target: "server",
+            "[job] CreateJobObject failed (error={code}) — children can outlive dcserver and \
+             strand its listener / Postgres sockets"
+        );
+        return;
+    }
+
+    let mut info = ExtendedLimitInformation {
+        basic_limit_information: BasicLimitInformation {
+            limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: `job` is the handle just created and still owned here; `info` is a
+    // fully-initialised, correctly-shaped JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    // and the length matches the type we pass.
+    let configured = unsafe {
+        SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            (&mut info as *mut ExtendedLimitInformation).cast(),
+            std::mem::size_of::<ExtendedLimitInformation>() as Dword,
+        )
+    } != 0;
+    if !configured {
+        // SAFETY: as above.
+        let code = unsafe { GetLastError() };
+        // SAFETY: closing a handle we own and never use again.
+        unsafe { CloseHandle(job) };
+        tracing::warn!(
+            target: "server",
+            "[job] SetInformationJobObject(KILL_ON_JOB_CLOSE) failed (error={code}) — children \
+             can outlive dcserver and strand its listener / Postgres sockets"
+        );
+        return;
+    }
+
+    // SAFETY: assigning the current process to a job this process owns. Nested
+    // jobs are supported since Windows 8, so this still succeeds when a launcher
+    // has already placed us in one.
+    let assigned = unsafe { AssignProcessToJobObject(job, GetCurrentProcess()) } != 0;
+    if !assigned {
+        // SAFETY: as above.
+        let code = unsafe { GetLastError() };
+        // SAFETY: closing a handle we own and never use again.
+        unsafe { CloseHandle(job) };
+        tracing::warn!(
+            target: "server",
+            "[job] AssignProcessToJobObject failed (error={code}) — children can outlive \
+             dcserver and strand its listener / Postgres sockets"
+        );
+        return;
+    }
+
+    // `job` is deliberately never closed. The handle must outlive every child,
+    // and closing the last handle is precisely the event that reaps them; the
+    // kernel drops it when this process exits, which is the trigger we want.
+    tracing::info!(
+        target: "server",
+        "[job] descendants confined to dcserver lifetime (KILL_ON_JOB_CLOSE)"
+    );
+}
+
+/// No-op: the orphan-holds-the-socket failure is Windows-specific. Rust sets
+/// `FD_CLOEXEC` on the sockets it creates, so an `exec`ed child never inherits
+/// them in the first place.
+#[cfg(not(windows))]
+fn confine_descendants_to_process_lifetime() {}
+
 pub fn handle_dcserver(token: Option<String>) {
     // Raise the file-descriptor soft limit before anything opens fds. A
     // tmux-launched dcserver otherwise inherits the tmux server's low default
@@ -1105,6 +1279,9 @@ pub fn handle_dcserver(token: Option<String>) {
         eprintln!("  ✖ Failed to initialize tracing: {error}");
         std::process::exit(1);
     }
+
+    // Must run before the first child is spawned or the first socket is opened.
+    confine_descendants_to_process_lifetime();
 
     // Single-instance guard via flock — prevents race conditions
     #[cfg(unix)]

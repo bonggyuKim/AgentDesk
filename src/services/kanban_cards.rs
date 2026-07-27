@@ -36,6 +36,9 @@ pub struct KanbanCardView {
     pub blocked_reason: Option<String>,
     pub review_notes: Option<String>,
     pub review_status: Option<String>,
+    /// 스윔레인 그룹 축 (0098). 목록 응답도 단건과 같은 필드를 노출해야
+    /// 대시보드가 그룹화를 계산할 수 있다.
+    pub topic: Option<String>,
     pub started_at: Option<String>,
     pub requested_at: Option<String>,
     pub completed_at: Option<String>,
@@ -88,6 +91,7 @@ impl From<KanbanCardRecord> for KanbanCardView {
             blocked_reason: record.blocked_reason,
             review_notes: record.review_notes,
             review_status: record.review_status,
+            topic: record.topic,
             started_at: record.started_at,
             requested_at: record.requested_at,
             completed_at: record.completed_at,

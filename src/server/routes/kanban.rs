@@ -35,7 +35,10 @@ fn validate_update_card_fields(body: &UpdateCardBody) -> Result<bool, String> {
         || body.metadata.is_some()
         || body.metadata_json.is_some()
         || body.review_status.is_some()
-        || body.review_notes.is_some();
+        || body.review_notes.is_some()
+        // topic 단독 PATCH도 유효한 수정이다. 이 목록에서 빠져 있으면
+        // `{"topic": "..."}` 만 보낸 요청이 400 "no fields to update"로 떨어진다.
+        || body.topic.is_some();
 
     if !has_non_status_updates && body.status.is_none() {
         return Err("no fields to update".to_string());
@@ -343,6 +346,8 @@ pub async fn create_card(
             &initial_state,
             &priority,
             body.github_issue_url.as_deref(),
+            body.description.as_deref(),
+            body.topic.as_deref(),
         )
         .await
         {
@@ -448,6 +453,7 @@ pub async fn update_card(
                 metadata_json,
                 review_status: body.review_status.clone(),
                 review_notes: body.review_notes.clone(),
+                topic: body.topic.clone(),
             },
         )
         .await

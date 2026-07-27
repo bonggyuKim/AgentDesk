@@ -36,6 +36,8 @@ pub struct KanbanCardRecord {
     pub blocked_reason: Option<String>,
     pub review_notes: Option<String>,
     pub review_status: Option<String>,
+    /// 스윔레인 그룹 축 (0098).
+    pub topic: Option<String>,
     pub started_at: Option<String>,
     pub requested_at: Option<String>,
     pub completed_at: Option<String>,
@@ -57,7 +59,7 @@ pub(crate) const CARD_SELECT_SQL_PG: &str = "SELECT kc.id, kc.repo_id, kc.title,
     kc.created_at::text AS created_at, kc.updated_at::text AS updated_at, \
     td.status AS d_status, td.dispatch_type AS d_type, td.title AS d_title, td.chain_depth::bigint AS d_depth, \
     td.result AS d_result, td.context AS d_context, \
-    kc.description, kc.blocked_reason, kc.review_notes, kc.review_status, \
+    kc.description, kc.blocked_reason, kc.review_notes, kc.review_status, kc.topic, \
     kc.started_at::text AS started_at, kc.requested_at::text AS requested_at, kc.completed_at::text AS completed_at, kc.pipeline_stage_id, \
     kc.owner_agent_id, kc.requester_agent_id, kc.parent_card_id, kc.sort_order::bigint AS sort_order, kc.depth::bigint AS depth \
     FROM kanban_cards kc LEFT JOIN task_dispatches td ON td.id = kc.latest_dispatch_id";
@@ -111,6 +113,8 @@ pub struct UpdateCardFields {
     pub metadata_json: Option<String>,
     pub review_status: Option<String>,
     pub review_notes: Option<String>,
+    /// 스윔레인 그룹 축 (0098). `COALESCE` 갱신이므로 None은 "변경 없음"이다.
+    pub topic: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -240,6 +244,9 @@ pub(crate) fn kanban_card_row_to_record_pg(
         review_status: row
             .try_get::<Option<String>, _>("review_status")
             .map_err(|error| format!("decode review_status: {error}"))?,
+        topic: row
+            .try_get::<Option<String>, _>("topic")
+            .map_err(|error| format!("decode topic: {error}"))?,
         started_at: row
             .try_get::<Option<String>, _>("started_at")
             .map_err(|error| format!("decode started_at: {error}"))?,

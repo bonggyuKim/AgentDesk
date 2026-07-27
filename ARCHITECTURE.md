@@ -1190,6 +1190,7 @@ src/
 │   ├── claude_compact_trigger.rs
 │   ├── claude_gateway_proxy.rs
 │   ├── codex.rs
+│   ├── codex_app_server.rs
 │   ├── codex_remote_policy.rs
 │   ├── codex_tmux_wrapper.rs
 │   ├── cswap.rs

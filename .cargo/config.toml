@@ -32,4 +32,10 @@ incremental = false
 
 [target.x86_64-pc-windows-msvc]
 linker = "lld-link"
-rustflags = ["-C", "target-feature=+crt-static"]
+# `+crt-static`: static CRT so the binary runs without a VC++ redist install.
+# `/STACK:16MB`: MSVC's default main-thread stack is only 1 MiB (Linux is 8 MiB),
+# which overflows during startup — clap parse / bootstrap frames are large,
+# especially in debug builds. Reserve 16 MiB (commit stays small, so no memory
+# waste) to match/exceed the Unix main-thread stack. Applies to threads that do
+# not set their own size; tokio workers set their own and are unaffected.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/STACK:16777216"]

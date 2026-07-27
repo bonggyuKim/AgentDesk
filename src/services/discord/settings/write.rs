@@ -93,7 +93,14 @@ fn persist_bot_auth_to_yaml_checked(
     }
 
     let rendered = serde_yaml::to_string(&config).map_err(|err| config_io_error(&path, err))?;
-    write_bytes_atomically(&path, rendered.as_bytes())
+    write_bytes_atomically(&path, rendered.as_bytes())?;
+    // The rendered YAML carries whatever secrets the config holds (bot tokens,
+    // `server.auth_token`, database password). `config::save_to_path` routes such
+    // writes through the hardened secret-file path; this one rewrites the same
+    // file, so re-assert owner-only permissions afterwards instead of silently
+    // leaving them at the atomic-rename default.
+    crate::config::harden_config_file_if_secret_bearing(&path, &config);
+    Ok(())
 }
 
 fn save_runtime_bot_settings_checked(

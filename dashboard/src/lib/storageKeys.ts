@@ -15,6 +15,7 @@ export const STORAGE_KEYS = {
   kanbanScopeOpen: "agentdesk.kanban.scope.open",
   kanbanHeaderOpen: "agentdesk.kanban.header.open",
   kanbanAutoQueueOpen: "agentdesk.kanban.autoqueue.open",
+  kanbanSwimlaneAxis: "agentdesk.kanban.swimlane.axis",
   dashboardBottleneckThresholds: "agentdesk:dashboard:bottleneck-thresholds",
   dashboardActiveTab: "agentdesk.dashboard.active-tab",
   settingsPanel: "agentdesk.settings.active-panel",
@@ -25,4 +26,5 @@ export const STORAGE_KEYS = {
   onboardingDraft: "agentdesk.onboarding.draft.v1",
   meetingChannelId: "pcd_meeting_channel_id",
   meetingFixedParticipants: "pcd_meeting_fixed_participants",
+  authToken: "agentdesk.auth.token",
 } as const;

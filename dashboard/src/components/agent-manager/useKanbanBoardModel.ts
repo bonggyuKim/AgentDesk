@@ -10,6 +10,7 @@ import {
   isReviewCard,
 } from "./kanban-utils";
 import { filterKanbanCards } from "./kanban-filter-state";
+import { type SwimlaneAxis, buildSwimlanes, collectTopics } from "./kanban-swimlanes";
 
 interface UseKanbanBoardModelParams {
   [key: string]: any;
@@ -42,6 +43,8 @@ export function useKanbanBoardModel(params: UseKanbanBoardModelParams) {
     issues,
     agentPipelineStages,
     mobileColumnStatus,
+    swimlaneAxis = "none" as SwimlaneAxis,
+    departments,
   } = params;
 
   const repoCards = useMemo<KanbanCard[]>(() => {
@@ -285,9 +288,48 @@ export function useKanbanBoardModel(params: UseKanbanBoardModelParams) {
   ) ?? mobileColumnSummaries[0] ?? null;
   const visibleColumns = boardColumns;
 
+  const departmentLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const dept of (departments ?? []) as Array<{ id: string; name?: string | null }>) {
+      map.set(dept.id, dept.name?.trim() || dept.id);
+    }
+    return map;
+  }, [departments]);
+
+  const availableTopics = useMemo(() => collectTopics(repoCards), [repoCards]);
+
+  /**
+   * Swimlanes reuse `cardsByStatus` rather than re-grouping `filteredCards`, so
+   * each lane inherits the parent-before-child ordering the board model already
+   * computed. Lane membership is an id lookup over that sorted output.
+   */
+  const swimlanes = useMemo(() => {
+    const lanes = buildSwimlanes(filteredCards as KanbanCard[], swimlaneAxis as SwimlaneAxis, {
+      getAgentLabel,
+      getAgentDepartment: (agentId: string | null | undefined) =>
+        (agentId ? agentMap?.get(agentId)?.department_id ?? null : null),
+      getDepartmentLabel: (departmentId: string) => departmentLabelById.get(departmentId) ?? departmentId,
+    });
+
+    return lanes.map((lane) => {
+      const laneCardIds = new Set(lane.cards.map((card) => card.id));
+      const laneCardsByStatus = new Map<string, KanbanCard[]>();
+      for (const column of boardColumns) {
+        const columnCards = cardsByStatus.get(column.status) ?? [];
+        laneCardsByStatus.set(
+          column.status,
+          swimlaneAxis === "none" ? columnCards : columnCards.filter((card) => laneCardIds.has(card.id)),
+        );
+      }
+      return { ...lane, cardsByStatus: laneCardsByStatus };
+    });
+  }, [agentMap, boardColumns, cardsByStatus, departmentLabelById, filteredCards, getAgentLabel, swimlaneAxis]);
+
 
 
   return {
+    availableTopics,
+    swimlanes,
     backlogIssues,
     boardColumns,
     cardsByStatus,

@@ -500,6 +500,11 @@
       "path": "migrations/postgres/0097_scheduled_message_context_snapshots.sql",
       "sha256": "82e4369c92f9ae2de8cc96c252851ec1c36997b5264b531c867c4b2f29c2c070",
       "version": 97
+    },
+    {
+      "path": "migrations/postgres/0098_kanban_card_topic.sql",
+      "sha256": "a2c71b2e5b4ac871878dc6a770fa41b7d7398d5f8ce6b0b8e6c16076faa59600",
+      "version": 98
     }
   ],
   "version": 1

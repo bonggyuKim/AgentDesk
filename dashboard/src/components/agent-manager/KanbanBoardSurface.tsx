@@ -42,7 +42,17 @@ export default function KanbanBoardSurface({ ctx }: KanbanBoardSurfaceProps) {
     setSelectedCardId,
     tr,
     visibleColumns,
+    swimlanes,
+    swimlaneAxis,
   } = ctx;
+
+  // `swimlanes` always has at least one lane ("all" when grouping is off), so the
+  // desktop board renders one code path whether or not lanes are active.
+  const lanes: Array<{ key: string; labelKo: string; labelEn: string; cardsByStatus: Map<string, any[]> }> =
+    Array.isArray(swimlanes) && swimlanes.length > 0
+      ? swimlanes
+      : [{ key: "all", labelKo: "전체", labelEn: "All", cardsByStatus }];
+  const laneHeadersVisible = swimlaneAxis && swimlaneAxis !== "none";
 
   return (
     <>
@@ -225,34 +235,63 @@ export default function KanbanBoardSurface({ ctx }: KanbanBoardSurfaceProps) {
                     const focusedColumn = visibleColumns.find((column: any) => column.status === mobileColumnStatus)
                       ?? visibleColumns[0];
                     if (!focusedColumn) return null;
-                    const columnCards = cardsByStatus.get(focusedColumn.status) ?? [];
-                    const backlogCount = focusedColumn.status === "backlog"
-                      ? columnCards.length + backlogIssues.length
-                      : columnCards.length;
+                    // Mobile shows one status column at a time; with grouping on, that
+                    // column is split into stacked lane sections rather than dropping
+                    // the grouping entirely.
                     return (
-                      <div id={`kanban-mobile-${focusedColumn.status}`} className="w-full">
-                        <KanbanColumn
-                          column={focusedColumn as KanbanColumnProps["column"]}
-                          columnCards={columnCards}
-                          backlogIssues={backlogIssues}
-                          backlogCount={backlogCount}
-                          tr={tr}
-                          compactBoard
-                          initialLoading={initialLoading}
-                          loadingIssues={loadingIssues}
-                          closingIssueNumber={closingIssueNumber}
-                          assigningIssue={assigningIssue}
-                          getAgentLabel={getAgentLabel}
-                          getAgentProvider={getAgentProvider}
-                          resolveAgentFromLabels={resolveAgentFromLabels}
-                          onCardClick={handleCardOpen}
-                          onBacklogIssueClick={handleBacklogIssueOpen}
-                          onCloseIssue={handleCloseIssue}
-                          onDirectAssignIssue={handleDirectAssignIssue}
-                          onOpenAssignModal={handleOpenAssignModal}
-                          onUpdateCardStatus={handleUpdateCardStatus}
-                          onSetActionError={setActionError}
-                        />
+                      <div id={`kanban-mobile-${focusedColumn.status}`} className="flex w-full flex-col gap-4">
+                        {lanes.map((lane, laneIndex) => {
+                          const columnCards = lane.cardsByStatus.get(focusedColumn.status) ?? [];
+                          const laneBacklogIssues = laneIndex === 0 ? backlogIssues : [];
+                          if (laneHeadersVisible && columnCards.length === 0 && laneBacklogIssues.length === 0) {
+                            return null;
+                          }
+                          const backlogCount = focusedColumn.status === "backlog"
+                            ? columnCards.length + laneBacklogIssues.length
+                            : columnCards.length;
+                          return (
+                            <div key={lane.key} data-testid={`kanban-mobile-swimlane-${lane.key}`} className="w-full">
+                              {laneHeadersVisible && (
+                                <div
+                                  className="mb-2 flex items-center gap-2 border-l-2 pl-2"
+                                  style={{ borderColor: "rgba(148,163,184,0.45)" }}
+                                >
+                                  <span className="text-sm font-semibold" style={{ color: "var(--th-text-primary)" }}>
+                                    {tr(lane.labelKo, lane.labelEn)}
+                                  </span>
+                                  <span
+                                    className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                                    style={{ backgroundColor: "rgba(148,163,184,0.18)", color: "var(--th-text-muted)" }}
+                                  >
+                                    {columnCards.length}
+                                  </span>
+                                </div>
+                              )}
+                              <KanbanColumn
+                                column={focusedColumn as KanbanColumnProps["column"]}
+                                columnCards={columnCards}
+                                backlogIssues={laneBacklogIssues}
+                                backlogCount={backlogCount}
+                                tr={tr}
+                                compactBoard
+                                initialLoading={initialLoading}
+                                loadingIssues={loadingIssues}
+                                closingIssueNumber={closingIssueNumber}
+                                assigningIssue={assigningIssue}
+                                getAgentLabel={getAgentLabel}
+                                getAgentProvider={getAgentProvider}
+                                resolveAgentFromLabels={resolveAgentFromLabels}
+                                onCardClick={handleCardOpen}
+                                onBacklogIssueClick={handleBacklogIssueOpen}
+                                onCloseIssue={handleCloseIssue}
+                                onDirectAssignIssue={handleDirectAssignIssue}
+                                onOpenAssignModal={handleOpenAssignModal}
+                                onUpdateCardStatus={handleUpdateCardStatus}
+                                onSetActionError={setActionError}
+                              />
+                            </div>
+                          );
+                        })}
                       </div>
                     );
                   })()}
@@ -263,39 +302,77 @@ export default function KanbanBoardSurface({ ctx }: KanbanBoardSurfaceProps) {
                   data-testid="kanban-board-scroll"
                   style={{ overflowX: "hidden", overflowY: "visible" }}
                 >
-                  <div
-                    className="grid items-start gap-3"
-                    style={{
-                      gridTemplateColumns: `repeat(${visibleColumns.length}, minmax(0, 1fr))`,
-                    }}
-                  >
-                    {visibleColumns.map((column: any) => {
-                      const columnCards = cardsByStatus.get(column.status) ?? [];
-                      const backlogCount = column.status === "backlog" ? columnCards.length + backlogIssues.length : columnCards.length;
+                  <div className="flex flex-col gap-4">
+                    {lanes.map((lane, laneIndex) => {
+                      const laneCardCount = visibleColumns.reduce(
+                        (total: number, column: any) => total + (lane.cardsByStatus.get(column.status)?.length ?? 0),
+                        0,
+                      );
                       return (
-                        <div key={column.status} id={`kanban-mobile-${column.status}`} className="min-w-0">
-                          <KanbanColumn
-                            column={column as KanbanColumnProps["column"]}
-                            columnCards={columnCards}
-                            backlogIssues={backlogIssues}
-                            backlogCount={backlogCount}
-                            tr={tr}
-                            compactBoard={false}
-                            initialLoading={initialLoading}
-                            loadingIssues={loadingIssues}
-                            closingIssueNumber={closingIssueNumber}
-                            assigningIssue={assigningIssue}
-                            getAgentLabel={getAgentLabel}
-                            getAgentProvider={getAgentProvider}
-                            resolveAgentFromLabels={resolveAgentFromLabels}
-                            onCardClick={handleCardOpen}
-                            onBacklogIssueClick={handleBacklogIssueOpen}
-                            onCloseIssue={handleCloseIssue}
-                            onDirectAssignIssue={handleDirectAssignIssue}
-                            onOpenAssignModal={handleOpenAssignModal}
-                            onUpdateCardStatus={handleUpdateCardStatus}
-                            onSetActionError={setActionError}
-                          />
+                        <div key={lane.key} data-testid={`kanban-swimlane-${lane.key}`} className="min-w-0">
+                          {laneHeadersVisible && (
+                            <div
+                              className="mb-2 flex items-center gap-2 border-l-2 pl-2"
+                              style={{ borderColor: "rgba(148,163,184,0.45)" }}
+                            >
+                              <span className="text-sm font-semibold" style={{ color: "var(--th-text-primary)" }}>
+                                {tr(lane.labelKo, lane.labelEn)}
+                              </span>
+                              <span
+                                className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                                style={{ backgroundColor: "rgba(148,163,184,0.18)", color: "var(--th-text-muted)" }}
+                              >
+                                {laneCardCount}
+                              </span>
+                            </div>
+                          )}
+                          <div
+                            className="grid items-start gap-3"
+                            style={{
+                              gridTemplateColumns: `repeat(${visibleColumns.length}, minmax(0, 1fr))`,
+                            }}
+                          >
+                            {visibleColumns.map((column: any) => {
+                              const columnCards = lane.cardsByStatus.get(column.status) ?? [];
+                              // Backlog issues are repo-wide, not lane-scoped, so only the
+                              // first lane shows them — otherwise they would be duplicated
+                              // into every lane.
+                              const laneBacklogIssues = laneIndex === 0 ? backlogIssues : [];
+                              const backlogCount = column.status === "backlog"
+                                ? columnCards.length + laneBacklogIssues.length
+                                : columnCards.length;
+                              return (
+                                <div
+                                  key={column.status}
+                                  id={laneIndex === 0 ? `kanban-mobile-${column.status}` : undefined}
+                                  className="min-w-0"
+                                >
+                                  <KanbanColumn
+                                    column={column as KanbanColumnProps["column"]}
+                                    columnCards={columnCards}
+                                    backlogIssues={laneBacklogIssues}
+                                    backlogCount={backlogCount}
+                                    tr={tr}
+                                    compactBoard={false}
+                                    initialLoading={initialLoading}
+                                    loadingIssues={loadingIssues}
+                                    closingIssueNumber={closingIssueNumber}
+                                    assigningIssue={assigningIssue}
+                                    getAgentLabel={getAgentLabel}
+                                    getAgentProvider={getAgentProvider}
+                                    resolveAgentFromLabels={resolveAgentFromLabels}
+                                    onCardClick={handleCardOpen}
+                                    onBacklogIssueClick={handleBacklogIssueOpen}
+                                    onCloseIssue={handleCloseIssue}
+                                    onDirectAssignIssue={handleDirectAssignIssue}
+                                    onOpenAssignModal={handleOpenAssignModal}
+                                    onUpdateCardStatus={handleUpdateCardStatus}
+                                    onSetActionError={setActionError}
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       );
                     })}

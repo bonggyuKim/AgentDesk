@@ -8,6 +8,7 @@ use crate::services::codex::{
     CODEX_BACKGROUND_TASK_NOTIFICATION_ID, CODEX_BACKGROUND_TASK_NOTIFICATION_STATUS,
     CodexLaunchOptions, build_codex_exec_args, codex_background_event_summary,
 };
+use crate::services::codex_app_server::{AppServerLaunchOptions, PersistentCodexAppServer};
 use crate::services::tmux_common::RotatingJsonlWriter;
 use crate::services::tmux_wrapper::{InputMode, render_for_terminal};
 
@@ -159,7 +160,48 @@ pub fn run(
     };
 
     let mut thread_id = normalize_resume_session_id(resume_session_id);
-    let initial_turn = run_turn(
+    let effective_reasoning_effort = effective_reasoning_effort(codex_model, reasoning_effort);
+    let mut app_server = if input_mode == InputMode::Pipe && codex_app_server_enabled() {
+        match PersistentCodexAppServer::start(AppServerLaunchOptions {
+            codex_bin,
+            model: codex_model,
+            reasoning_effort: effective_reasoning_effort,
+            developer_instructions,
+            resume_thread_id: thread_id.as_deref(),
+            fast_mode_enabled,
+            goals_enabled,
+            compact_token_limit,
+            working_dir: &expanded_dir,
+            add_dirs,
+        }) {
+            Ok(server) => {
+                let persistent_thread_id = server.thread_id().to_string();
+                thread_id = Some(persistent_thread_id.clone());
+                let _ = emit_json_line(
+                    &mut output,
+                    serde_json::json!({
+                        "type": "system",
+                        "subtype": "init",
+                        "session_id": persistent_thread_id,
+                        "runtime": "app-server",
+                    }),
+                );
+                eprintln!("\x1b[90m[codex persistent app-server ready]\x1b[0m");
+                Some(server)
+            }
+            Err(err) => {
+                eprintln!(
+                    "\x1b[33m[codex app-server startup failed; falling back to codex exec: {err}]\x1b[0m"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let initial_turn = run_turn_with_optional_app_server(
+        &mut app_server,
         &mut output,
         codex_bin,
         codex_model,
@@ -199,7 +241,8 @@ pub fn run(
 
     let mut followup_error: Option<String> = None;
     while let Ok(next_prompt) = prompt_rx.recv() {
-        if let Err(err) = run_turn(
+        if let Err(err) = run_turn_with_optional_app_server(
+            &mut app_server,
             &mut output,
             codex_bin,
             codex_model,
@@ -263,6 +306,32 @@ fn normalize_resume_session_id(resume_session_id: Option<&str>) -> Option<String
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+fn codex_app_server_enabled() -> bool {
+    std::env::var("AGENTDESK_CODEX_APP_SERVER")
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+fn effective_reasoning_effort<'a>(
+    codex_model: Option<&'a str>,
+    reasoning_effort: Option<&'a str>,
+) -> Option<&'a str> {
+    reasoning_effort
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            codex_model
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(|_| "high")
+        })
 }
 
 #[derive(Default)]
@@ -434,6 +503,58 @@ fn read_codex_terminal_input_lines<R: BufRead>(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn run_turn_with_optional_app_server(
+    app_server: &mut Option<PersistentCodexAppServer>,
+    output: &mut RotatingJsonlWriter,
+    codex_bin: &str,
+    codex_model: Option<&str>,
+    reasoning_effort: Option<&str>,
+    developer_instructions: Option<&str>,
+    working_dir: &str,
+    prompt: &str,
+    thread_id: &mut Option<String>,
+    fast_mode_enabled: Option<bool>,
+    goals_enabled: Option<bool>,
+    compact_token_limit: Option<u64>,
+    add_dirs: &[String],
+) -> Result<(), String> {
+    if let Some(server) = app_server.as_mut() {
+        emit_status("[sending via persistent codex app-server...]");
+        match server.run_turn(output, prompt) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.can_fallback_without_replay_risk() => {
+                eprintln!(
+                    "\x1b[33m[codex app-server rejected the turn before acceptance; falling back to codex exec: {}]\x1b[0m",
+                    error.message()
+                );
+                app_server.take();
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Codex app-server failed after accepting the turn; refusing an automatic replay: {}",
+                    error.message()
+                ));
+            }
+        }
+    }
+
+    run_turn(
+        output,
+        codex_bin,
+        codex_model,
+        reasoning_effort,
+        developer_instructions,
+        working_dir,
+        prompt,
+        thread_id,
+        fast_mode_enabled,
+        goals_enabled,
+        compact_token_limit,
+        add_dirs,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_turn(
     output: &mut RotatingJsonlWriter,
     codex_bin: &str,
@@ -486,6 +607,31 @@ fn run_turn(
         .map_err(|e| format!("Failed to start Codex: {}", e))?;
 
     let child_pid = child.id();
+
+    // Drain Codex stderr concurrently. In pipe-mode (Windows / no-tmux) stderr is
+    // a real OS pipe; if nothing reads it, a chatty Codex fills the pipe buffer
+    // and blocks mid-turn (observed: events stop right after `turn.started` and
+    // the child never exits). The Unix/tmux path never hit this because stderr
+    // went to the tmux pane. Collect it for the failure-diagnostic path below.
+    let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    if let Some(stderr) = child.stderr.take() {
+        let stderr_buf = stderr_buf.clone();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if let Ok(mut buf) = stderr_buf.lock() {
+                            buf.push_str(&line);
+                        }
+                    }
+                }
+            }
+        });
+    }
 
     let stdout = child
         .stdout
@@ -632,14 +778,17 @@ fn run_turn(
     crate::services::process::kill_pid_tree(child_pid);
     std::thread::sleep(std::time::Duration::from_millis(200));
 
-    let wait = child
-        .wait_with_output()
+    let status = child
+        .wait()
         .map_err(|e| format!("Failed to wait for Codex: {}", e))?;
 
-    if !wait.status.success() && !state.saw_turn_completed {
-        let stderr = String::from_utf8_lossy(&wait.stderr).trim().to_string();
+    if !status.success() && !state.saw_turn_completed {
+        let stderr = stderr_buf
+            .lock()
+            .map(|buf| buf.trim().to_string())
+            .unwrap_or_default();
         let message = if stderr.is_empty() {
-            format!("Codex exited with code {:?}", wait.status.code())
+            format!("Codex exited with code {:?}", status.code())
         } else {
             stderr
         };

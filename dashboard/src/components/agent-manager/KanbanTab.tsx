@@ -4,6 +4,7 @@ import type { GitHubIssue } from "../../api";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
 import { useLocalStorage } from "../../lib/useLocalStorage";
 import { MOBILE_LAYOUT_MEDIA_QUERY } from "../../app/breakpoints";
+import { type SwimlaneAxis, isSwimlaneAxis } from "./kanban-swimlanes";
 import KanbanTabView from "./KanbanTabView";
 import type {
   Agent,
@@ -148,6 +149,13 @@ export default function KanbanTab({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [scopeOpen, setScopeOpen] = useLocalStorage<boolean>(STORAGE_KEYS.kanbanScopeOpen, true);
   const [headerOpen, setHeaderOpen] = useLocalStorage<boolean>(STORAGE_KEYS.kanbanHeaderOpen, false);
+  // Swimlane grouping is opt-in and sticky per browser: "none" keeps the board
+  // rendering exactly as it did before lanes existed.
+  const [storedSwimlaneAxis, setSwimlaneAxis] = useLocalStorage<string>(
+    STORAGE_KEYS.kanbanSwimlaneAxis,
+    "none",
+  );
+  const swimlaneAxis: SwimlaneAxis = isSwimlaneAxis(storedSwimlaneAxis) ? storedSwimlaneAxis : "none";
   const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
   const advancedFiltersRef = useRef<HTMLDivElement | null>(null);
   const [reviewDecisions, setReviewDecisions] = useState<Record<string, "accept" | "reject">>({});
@@ -364,6 +372,8 @@ export default function KanbanTab({
   };
 
   const {
+    availableTopics,
+    swimlanes,
     backlogIssues,
     boardColumns,
     cardsByStatus,
@@ -388,6 +398,8 @@ export default function KanbanTab({
     totalVisible,
     visibleColumns,
   } = useKanbanBoardModel({
+    swimlaneAxis,
+    departments,
     agentFilter,
     agentMap,
     agents,
@@ -532,6 +544,7 @@ export default function KanbanTab({
   return (
     <KanbanTabView
       ctx={{
+        swimlanes, swimlaneAxis, setSwimlaneAxis, availableTopics,
         activeFilterCount, actionError, advancedFilterDirty, advancedFiltersOpen, advancedFiltersRef, agentFilter, agentPipelineStages, agents, assignAssigneeId, assignBeforeReady, assignIssue, assigningIssue, auditLog, availableRepos, backlogIssues, boardColumns, bulkBusy, cancelBusy, cancelConfirm, cardTypeFilter, cards, cardsById, cardsByStatus, clearCardReviews, closingIssueNumber, compactBoard, deferredDodCount, departments, deptFilter, dispatches, editor, executeBulkCancel, filteredCards, focusMobileColumn, focusedMobileSummary, getAgentLabel, getAgentProvider, ghComments, handleAddRepo, handleAssignIssue, handleBacklogIssueOpen, handleBulkAction, handleCardOpen, handleCloseIssue, handleDirectAssignIssue, handleOpenAssignModal, handleRemoveRepo, handleUpdateCardStatus, headerOpen, initialLoading, invalidateCardActivity, loadingIssues, locale, mobileColumnStatus, mobileColumnSummaries, onDeleteCard, onPatchDeferDod, onRedispatchCard, onRetryCard, onUpdateCard, openCount, pipelineHookEntries, pipelineHookNames, readyCount, recentDoneCards, recentDoneOpen, recentDonePage, repoAgentEntries, repoBusy, repoCards, repoInput, repoSources, resetAdvancedFilters, resolveAgentFromLabels, reviewData, reviewDecisions, reviewQueueCount, scopeOpen, search, selectedAgentId, selectedAgentScopeLabel, selectedBacklogIssue, selectedCard, selectedRepo, selectedRepoLabel, selectedRepoSource, setActionError, setAdvancedFiltersOpen, setAgentFilter, setAssignAssigneeId, setAssignBeforeReady, setAssignIssue, setCancelConfirm, setCardTypeFilter, setDeferredDodPopup, setDeptFilter, setEditor, setHeaderOpen, setRecentDoneOpen, setRecentDonePage, setRedispatchReason, setRepoInput, setRetryAssigneeId, setRetryingCard, setReviewDecisions, setScopeOpen, setSearch, setSelectedAgentId, setSelectedBacklogIssue, setSelectedCardId, setSelectedRepo, setSettingsOpen, setShowClosed, setSignalStatusFilter, setStalledPopup, setStalledSelected, setTimelineFilter, setVerifyingDeferredDodIds, settingsOpen, showClosed, signalFilterLabel, signalStatusFilter, stalledCards, stalledPopup, stalledSelected, SURFACE_CHIP_STYLE, SURFACE_FIELD_STYLE, SURFACE_GHOST_BUTTON_STYLE, SURFACE_MODAL_CARD_STYLE, SURFACE_PANEL_STYLE, timelineFilter, totalVisible, tr, updateRepoDefaultAgent, verifyingDeferredDodIds, visibleColumns, redispatching, redispatchReason, retryAssigneeId, retryingCard, savingCard, setRedispatching, setSavingCard,
       }}
     />

@@ -31,6 +31,11 @@ pub struct InflightTurnSnapshot {
 pub struct AgentTurnSession {
     pub session_key: String,
     pub provider: Option<String>,
+    /// Raw `sessions.status` as stored, BEFORE liveness resolution. Callers that
+    /// must reconcile a row (rather than only report on it) need to tell a row
+    /// that was never active from one whose stored status still claims to be
+    /// active while its liveness evidence is gone.
+    pub raw_status: Option<String>,
     pub last_heartbeat: Option<String>,
     pub created_at: Option<String>,
     pub thread_channel_id: Option<String>,
@@ -100,6 +105,7 @@ fn resolve_agent_turn_session_rows(rows: Vec<AgentTurnSessionRow>) -> Option<Age
         let candidate = AgentTurnSession {
             session_key: row.session_key,
             provider: row.provider,
+            raw_status: row.raw_status,
             last_heartbeat: row.last_heartbeat,
             created_at: row.created_at,
             thread_channel_id: row.thread_channel_id,

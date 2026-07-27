@@ -38,8 +38,8 @@
 | `src/receipt.rs` | 1842 | shrink | automation-pipeline | 2027-01-31 | #4711 |  |
 | `src/reconcile.rs` | 1902 | shrink | automation-pipeline | 2027-01-31 | #4711 |  |
 | `src/server/maintenance.rs` | 1153 | shrink | server-runtime | 2026-10-31 | #4710 |  |
-| `src/server/mod.rs` | 2799 | shrink | server-runtime | 2027-01-31 | #4710 |  |
-| `src/server/routes/agents.rs` | 1240 | shrink | server-runtime | 2027-01-31 | #4710 |  |
+| `src/server/mod.rs` | 2854 | shrink | server-runtime | 2027-01-31 | #4710 |  |
+| `src/server/routes/agents.rs` | 1278 | shrink | server-runtime | 2027-01-31 | #4710 |  |
 | `src/server/routes/agents_crud.rs` | 1297 | shrink | server-runtime | 2027-01-31 | #4710 |  |
 | `src/server/routes/agents_setup.rs` | 1366 | shrink | server-runtime | 2027-01-31 | #4710 |  |
 | `src/server/routes/escalation.rs` | 1361 | shrink | server-runtime | 2027-01-31 | #4710 |  |
@@ -55,7 +55,7 @@
 | `src/services/claude.rs` | 2948 | shrink | server-runtime | 2027-01-31 | #4710 |  |
 | `src/services/claude_tui/input.rs` | 2187 | shrink | server-runtime | 2027-01-31 | #4710 |  |
 | `src/services/codex.rs` | 3119 | shrink | server-runtime | 2027-01-31 | #4710 |  |
-| `src/services/codex_tmux_wrapper.rs` | 1405 | shrink | server-runtime | 2027-01-31 | #4710 |  |
+| `src/services/codex_tmux_wrapper.rs` | 1554 | shrink | server-runtime | 2027-01-31 | #4710 |  |
 | `src/services/codex_tui/input.rs` | 1670 | shrink | server-runtime | 2027-01-31 | #4710 |  |
 | `src/services/codex_tui/rollout_tail.rs` | 1334 | shrink | discord-relay | 2026-10-31 | #4712 |  |
 | `src/services/discord/catch_up.rs` | 1809 | shrink | discord-relay | 2026-10-31 | #4712 |  |
@@ -92,8 +92,8 @@
 | `src/services/onboarding/mod.rs` | 2884 | shrink | server-runtime | 2027-01-31 | #4710 |  |
 | `src/services/opencode.rs` | 2764 | shrink | server-runtime | 2027-01-31 | #4710 |  |
 | `src/services/platform/binary_resolver.rs` | 1496 | shrink | server-runtime | 2027-01-31 | #4710 |  |
-| `src/services/provider.rs` | 1903 | shrink | server-runtime | 2027-01-31 | #4710 |  |
-| `src/services/qwen.rs` | 2196 | shrink | server-runtime | 2027-01-31 | #4710 |  |
+| `src/services/provider.rs` | 1910 | shrink | server-runtime | 2027-01-31 | #4710 |  |
+| `src/services/qwen.rs` | 2200 | shrink | server-runtime | 2027-01-31 | #4710 |  |
 | `src/services/routines/agent_executor.rs` | 2136 | shrink | automation-pipeline | 2027-01-31 | #4711 |  |
 | `src/services/routines/discord_log.rs` | 1596 | shrink | automation-pipeline | 2027-01-31 | #4711 |  |
 | `src/services/routines/store.rs` | 3560 | shrink | automation-pipeline | 2027-01-31 | #4711 |  |

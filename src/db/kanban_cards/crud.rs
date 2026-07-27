@@ -137,6 +137,8 @@ pub async fn insert_card_pg(
     status: &str,
     priority: &str,
     github_issue_url: Option<&str>,
+    description: Option<&str>,
+    topic: Option<&str>,
 ) -> Result<(), String> {
     let repo_id = normalize_optional_github_repo_id(repo_id.map(str::to_string));
     let github_issue_url = normalize_optional_github_issue_url(
@@ -144,6 +146,8 @@ pub async fn insert_card_pg(
         repo_id.as_deref(),
         None,
     );
+    let description = normalize_optional_description(description.map(str::to_string));
+    let topic = normalize_optional_text(topic.map(str::to_string));
     sqlx::query(
         "INSERT INTO kanban_cards (
             id,
@@ -152,9 +156,11 @@ pub async fn insert_card_pg(
             status,
             priority,
             github_issue_url,
+            description,
+            topic,
             created_at,
             updated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())",
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())",
     )
     .bind(id)
     .bind(repo_id.as_deref())
@@ -162,6 +168,8 @@ pub async fn insert_card_pg(
     .bind(status)
     .bind(priority)
     .bind(github_issue_url.as_deref())
+    .bind(description.as_deref())
+    .bind(topic.as_deref())
     .execute(pool)
     .await
     .map_err(|error| format!("{error}"))?;
@@ -198,8 +206,9 @@ pub async fn update_card_fields_pg(
              metadata = COALESCE($7::jsonb, metadata),
              review_status = COALESCE($8, review_status),
              review_notes = COALESCE($9, review_notes),
+             topic = COALESCE($10, topic),
              updated_at = NOW()
-         WHERE id = $10",
+         WHERE id = $11",
     )
     .bind(fields.title.as_deref())
     .bind(fields.priority.as_deref())
@@ -210,6 +219,7 @@ pub async fn update_card_fields_pg(
     .bind(fields.metadata_json.as_deref())
     .bind(fields.review_status.as_deref())
     .bind(fields.review_notes.as_deref())
+    .bind(normalize_optional_text(fields.topic.clone()).as_deref())
     .bind(card_id)
     .execute(pool)
     .await
@@ -236,12 +246,60 @@ pub async fn assign_card_agent_pg(
     Ok(result.rows_affected() > 0)
 }
 
+/// 카드를 삭제한다.
+///
+/// `kanban_cards(id)`를 참조하는 FK 중 `ON DELETE` 액션이 없는 것이 5개 있어
+/// 단순 `DELETE`는 참조키 제약으로 실패했다(`card_review_state_card_id_fkey` 등).
+/// 의존 행을 한 트랜잭션에서 먼저 정리하되, 성격에 따라 다르게 다룬다.
+///
+/// - 카드 종속 상태(`card_review_state`)와 미처리 큐 항목(`dispatch_queue`,
+///   `auto_queue_entries`)은 카드가 사라지면 의미가 없으므로 삭제한다.
+/// - 실행·심사 이력(`task_dispatches`, `review_decisions`)은 감사 목적으로
+///   보존하고 카드 참조만 NULL로 끊는다.
+///
+/// `ON DELETE CASCADE`/`SET NULL`이 이미 걸린 FK(`pr_tracking`,
+/// `card_retrospectives` 등)는 Postgres가 알아서 처리한다.
 pub async fn delete_card_pg(pool: &PgPool, card_id: &str) -> Result<bool, String> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| format!("delete card {card_id}: begin transaction: {error}"))?;
+
+    // 카드가 사라지면 무의미해지는 종속 상태·미처리 큐 항목.
+    for statement in [
+        "DELETE FROM card_review_state WHERE card_id = $1",
+        "DELETE FROM dispatch_queue WHERE kanban_card_id = $1",
+        "DELETE FROM auto_queue_entries WHERE kanban_card_id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(card_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| format!("delete card {card_id}: {statement}: {error}"))?;
+    }
+
+    // 감사 이력은 남기고 카드 참조만 끊는다.
+    for statement in [
+        "UPDATE task_dispatches SET kanban_card_id = NULL WHERE kanban_card_id = $1",
+        "UPDATE review_decisions SET kanban_card_id = NULL WHERE kanban_card_id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(card_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| format!("delete card {card_id}: {statement}: {error}"))?;
+    }
+
     let result = sqlx::query("DELETE FROM kanban_cards WHERE id = $1")
         .bind(card_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
-        .map_err(|error| format!("{error}"))?;
+        .map_err(|error| format!("delete card {card_id}: {error}"))?;
+
+    tx.commit()
+        .await
+        .map_err(|error| format!("delete card {card_id}: commit: {error}"))?;
+
     Ok(result.rows_affected() > 0)
 }
 
